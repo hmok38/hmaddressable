@@ -27,7 +27,7 @@ namespace HM
     /// <summary>
     /// HMAddresablesAsset资源管理系统的运行时代码,可以通过它进行资源升级和加载
     /// </summary>
-    public static class HMAddressableManager
+    public static partial class HMAddressableManager
     {
         //-------防止代码裁剪的类
         private static HMAAEncrypt_AssetBundleProvider test = new HMAAEncrypt_AssetBundleProvider();
@@ -73,6 +73,18 @@ namespace HM
             }
             public Object Resource;
             public AsyncOperationHandle Handle;
+#if UNITY_EDITOR
+            internal HashSet<LoadSource> Sources;
+
+            internal void RememberSource(LoadSource source)
+            {
+                if (source.Caller != null)
+                {
+                    Sources ??= new HashSet<LoadSource>();
+                    Sources.Add(source);
+                }
+            }
+#endif
             public readonly UniTaskCompletionSource<Object> Completion = new UniTaskCompletionSource<Object>();
         }
 
@@ -143,13 +155,13 @@ namespace HM
         }
 
         /// <summary>
-        /// 同步加载资源。WebGL 仅能直接返回已缓存资源，未缓存资源请使用 LoadAsync。
+        /// 同步加载资源，可用 sourceTag 标识编辑器中的加载来源。WebGL 未缓存的资源请使用 LoadAsync。
         /// </summary>
-        /// <param name="resNameP"></param>
-        /// <typeparam name="T"></typeparam>
-        /// <returns></returns>
-        public static T Load<T>(string resNameP) where T : UnityEngine.Object
+        public static T Load<T>(string resNameP, string sourceTag = null) where T : UnityEngine.Object
         {
+#if UNITY_EDITOR
+            var source = LoadSource.Capture(sourceTag);
+#endif
             var resName = NormalizePath(resNameP);
             if (string.IsNullOrEmpty(resName)) throw new ArgumentException("资源地址不能为空。", nameof(resNameP));
             ResourceLoad load;
@@ -159,7 +171,13 @@ namespace HM
                 NotifyLoadingFailure(resName, exception);
                 return null;
             }
-            if (load != null && load.Completion.Task.Status == UniTaskStatus.Succeeded) return load.Resource as T;
+            if (load != null && load.Completion.Task.Status == UniTaskStatus.Succeeded)
+            {
+#if UNITY_EDITOR
+                load.RememberSource(source);
+#endif
+                return load.Resource as T;
+            }
             if (_catalogChanging != null)
             {
                 throw new InvalidOperationException("Catalog 正在更新，请使用 LoadAsync 等待新资源位置。");
@@ -192,6 +210,12 @@ namespace HM
 #endif
                 load = GetOrCreateResourceLoad(location, typeof(T), resName, out created);
                 load.RememberAlias(resName);
+#if UNITY_EDITOR
+                if (created || load.Completion.Task.Status == UniTaskStatus.Succeeded)
+                {
+                    load.RememberSource(source);
+                }
+#endif
             }
             catch (Exception exception)
             {
@@ -215,9 +239,19 @@ namespace HM
         }
 
         /// <summary>
-        /// 异步加载资源。同一位置、同一类型的并发请求共用一次加载；失败返回 null 并通知 OnLoadingResException。
+        /// 异步加载资源，可用 sourceTag 标识编辑器中的加载来源。同位置、同类型的并发请求共用一次加载，失败返回 null 并通知 OnLoadingResException。
         /// </summary>
-        public static async UniTask<T> LoadAsync<T>(string resNameP) where T : UnityEngine.Object
+#if UNITY_EDITOR
+        public static UniTask<T> LoadAsync<T>(string resNameP, string sourceTag = null) where T : UnityEngine.Object
+        {
+            // 在进入异步状态机前记录业务调用栈。
+            return LoadTrackedAsync<T>(resNameP, LoadSource.Capture(sourceTag));
+        }
+
+        private static async UniTask<T> LoadTrackedAsync<T>(string resNameP, LoadSource source) where T : UnityEngine.Object
+#else
+        public static async UniTask<T> LoadAsync<T>(string resNameP, string sourceTag = null) where T : UnityEngine.Object
+#endif
         {
             var resName = NormalizePath(resNameP);
             if (string.IsNullOrEmpty(resName)) throw new ArgumentException("资源地址不能为空。", nameof(resNameP));
@@ -232,11 +266,20 @@ namespace HM
                 NotifyLoadingFailure(resName, exception);
                 return null;
             }
-            if (load != null) return await load.Completion.Task as T;
+            if (load != null)
+            {
+#if UNITY_EDITOR
+                load.RememberSource(source);
+#endif
+                return await load.Completion.Task as T;
+            }
             var addressKey = (resName, typeof(T));
             if (ResolvingLoads.TryGetValue(addressKey, out var pending))
             {
                 load = await pending.Task;
+#if UNITY_EDITOR
+                load?.RememberSource(source);
+#endif
                 return load == null ? null : await load.Completion.Task as T;
             }
 
@@ -259,6 +302,9 @@ namespace HM
 #endif
                 load = GetOrCreateResourceLoad(location, typeof(T), resName, out created);
                 load.RememberAlias(resName);
+#if UNITY_EDITOR
+                load.RememberSource(source);
+#endif
             }
             catch (Exception exception)
             {
@@ -417,17 +463,27 @@ namespace HM
         }
 
         /// <summary>
-        /// 加载多个资源
+        /// 按列表加载资源，sourceTag 标识整批资源在编辑器中的加载来源。
         /// </summary>
-        /// <param name="resNames"></param>
-        /// <typeparam name="T"></typeparam>
-        /// <returns></returns>
-        public static async UniTask<List<T>> loadAssetsAsync<T>(List<string> resNames) where T : UnityEngine.Object
+#if UNITY_EDITOR
+        public static UniTask<List<T>> loadAssetsAsync<T>(List<string> resNames, string sourceTag = null) where T : UnityEngine.Object
+        {
+            return LoadTrackedListAsync<T>(resNames, LoadSource.Capture(sourceTag));
+        }
+
+        private static async UniTask<List<T>> LoadTrackedListAsync<T>(List<string> resNames, LoadSource source) where T : UnityEngine.Object
+#else
+        public static async UniTask<List<T>> loadAssetsAsync<T>(List<string> resNames, string sourceTag = null) where T : UnityEngine.Object
+#endif
         {
             UniTask<T>[] uniTasks = new UniTask<T>[resNames.Count];
             for (int i = 0; i < resNames.Count; i++)
             {
+#if UNITY_EDITOR
+                uniTasks[i] = LoadTrackedAsync<T>(resNames[i], source);
+#else
                 uniTasks[i] = (LoadAsync<T>(resNames[i]));
+#endif
             }
 
             var objs = await UniTask.WhenAll(uniTasks);
@@ -518,8 +574,17 @@ namespace HM
             _groupLabels = next;
         }
 
-        /// <summary>按原业务目录加载目录 Label 与所有分片 Label 的并集，包括已迁入热更组的资源。</summary>
-        public static async UniTask<List<T>> LoadAssetsAsyncByGroup<T>(string groupPath) where T : Object
+        /// <summary>按原业务目录加载目录 Label 与所有分片 Label 的并集，包括已迁入热更组的资源。sourceTag 标识编辑器中的加载来源。</summary>
+#if UNITY_EDITOR
+        public static UniTask<List<T>> LoadAssetsAsyncByGroup<T>(string groupPath, string sourceTag = null) where T : Object
+        {
+            return LoadTrackedGroupAsync<T>(groupPath, LoadSource.Capture(sourceTag));
+        }
+
+        private static async UniTask<List<T>> LoadTrackedGroupAsync<T>(string groupPath, LoadSource source) where T : Object
+#else
+        public static async UniTask<List<T>> LoadAssetsAsyncByGroup<T>(string groupPath, string sourceTag = null) where T : Object
+#endif
         {
             string folder = NormalizePath(groupPath)?.TrimEnd('/');
             if (string.IsNullOrEmpty(folder))
@@ -536,14 +601,25 @@ namespace HM
             if (HasEditorSettings != null && !HasEditorSettings())
             {
                 var paths = GetEditorGroupFiles(folder).Where(path => AssetDatabase.LoadAssetAtPath<T>(path) != null).ToList();
-                return await loadAssetsAsync<T>(paths);
+                return await LoadTrackedListAsync<T>(paths, source);
             }
-#endif
+            return await LoadLabelLocationsAsync<T>(keys, folder, source);
+#else
             return await LoadLabelLocationsAsync<T>(keys, folder);
+#endif
         }
 
-        /// <summary>按原生 Label 的完整名称加载符合类型的资源。传入分片 Label 时只查询该分片。</summary>
-        public static async UniTask<List<T>> LoadAssetsAsyncByLabel<T>(string label) where T : Object
+        /// <summary>按原生 Label 的完整名称加载符合类型的资源。传入分片 Label 时只查询该分片。sourceTag 标识编辑器中的加载来源。</summary>
+#if UNITY_EDITOR
+        public static UniTask<List<T>> LoadAssetsAsyncByLabel<T>(string label, string sourceTag = null) where T : Object
+        {
+            return LoadTrackedLabelAsync<T>(label, LoadSource.Capture(sourceTag));
+        }
+
+        private static async UniTask<List<T>> LoadTrackedLabelAsync<T>(string label, LoadSource source) where T : Object
+#else
+        public static async UniTask<List<T>> LoadAssetsAsyncByLabel<T>(string label, string sourceTag = null) where T : Object
+#endif
         {
             if (string.IsNullOrEmpty(label))
             {
@@ -556,19 +632,38 @@ namespace HM
             }
 #endif
             await EnsureGroupLabelsAsync();
+#if UNITY_EDITOR
+            return await LoadLabelLocationsAsync<T>(new List<string> { label }, _groupLabels.GetOwner(label), source);
+#else
             return await LoadLabelLocationsAsync<T>(new List<string> { label }, _groupLabels.GetOwner(label));
+#endif
         }
 
+#if UNITY_EDITOR
+        private static async UniTask<List<T>> LoadLabelLocationsAsync<T>(List<string> keys, string folder, LoadSource source) where T : Object
+#else
         private static async UniTask<List<T>> LoadLabelLocationsAsync<T>(List<string> keys, string folder) where T : Object
+#endif
         {
             // 原生多键 Union 不比较依赖。按实际位置去重，保留不同 Bundle 中内部 ID 相同的成员。
             var locations = _groupLabels.Locate(keys, typeof(T)).GroupBy(GetLocationIdentity).Select(group => group.First());
+#if UNITY_EDITOR
+            return (await UniTask.WhenAll(locations.Select(location => LoadResourceAtLocationAsync<T>(location, folder, source)))).ToList();
+#else
             return (await UniTask.WhenAll(locations.Select(location => LoadResourceAtLocationAsync<T>(location, folder)))).ToList();
+#endif
         }
 
+#if UNITY_EDITOR
+        private static async UniTask<T> LoadResourceAtLocationAsync<T>(IResourceLocation location, string folder, LoadSource source) where T : UnityEngine.Object
+#else
         private static async UniTask<T> LoadResourceAtLocationAsync<T>(IResourceLocation location, string folder) where T : UnityEngine.Object
+#endif
         {
             var load = GetOrCreateResourceLoad(location, typeof(T), location.PrimaryKey, out var created);
+#if UNITY_EDITOR
+            load.RememberSource(source);
+#endif
             if (folder != null)
             {
                 load.GroupFolder = folder;
@@ -725,6 +820,9 @@ namespace HM
             // 释放绑定到这一次加载记录，旧请求不能删除相同位置上后来创建的缓存。
             if (!ResourceLoads.TryGetValue(load.Key, out var current) || !ReferenceEquals(current, load)) return false;
             ResourceLoads.Remove(load.Key);
+#if UNITY_EDITOR
+            load.Sources = null;
+#endif
             var handle = load.Handle;
             load.Handle = default;
             if (handle.IsValid()) Addressables.Release(handle);
