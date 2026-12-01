@@ -353,8 +353,11 @@ namespace HM.Editor
             }
             foreach (var source in _visibleSources[index])
             {
-                string frame = source.FirstFrame ?? source.Caller;
-                string titleText = string.IsNullOrEmpty(source.Tag) ? frame : $"{frame}  [{source.Tag}]";
+                string titleText = source.InterfaceMethod ?? "未找到业务源码";
+                if (!string.IsNullOrWhiteSpace(source.Tag))
+                {
+                    titleText = source.InterfaceMethod == null ? source.Tag : $"{source.InterfaceMethod}  [{source.Tag}]";
+                }
                 var content = new GUIContent(titleText, $"直接调用点：{source.Caller}");
                 if (DrawSourceRow(Band.Caller, content, (index, source)))
                 {

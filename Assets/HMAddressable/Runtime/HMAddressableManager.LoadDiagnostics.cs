@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Cysharp.Threading.Tasks;
 using Cysharp.Threading.Tasks.CompilerServices;
+using UnityEditor;
+using UnityEditor.Compilation;
 using UnityEngine;
 
 namespace HM
@@ -20,14 +22,14 @@ namespace HM
         {
             internal readonly string Tag;
             internal readonly string Caller;
-            internal readonly string FirstFrame;
+            internal readonly string InterfaceMethod;
             internal readonly string CallChain;
 
-            private LoadSource(string tag, string caller, string firstFrame, string callChain)
+            private LoadSource(string tag, string caller, string interfaceMethod, string callChain)
             {
                 Tag = tag;
                 Caller = caller;
-                FirstFrame = firstFrame;
+                InterfaceMethod = interfaceMethod;
                 CallChain = callChain;
             }
 
@@ -68,6 +70,8 @@ namespace HM
                     var frames = new StackTrace(1, true).GetFrames();
                     var methods = new List<string>();
                     string caller = null;
+                    string interfaceMethod = null;
+                    var sourceFiles = GetInterfaceSourceFiles();
                     foreach (var frame in frames ?? Array.Empty<StackFrame>())
                     {
                         var method = frame.GetMethod();
@@ -87,9 +91,16 @@ namespace HM
                             continue;
                         }
                         var name = type == null ? method.Name : $"{type.FullName}.{method.Name}";
+                        var file = frame.GetFileName();
+                        // StackTrace 从加载点向外遍历，最后一个匹配项就是界面从左往右的第一个业务方法。
+                        if (!string.IsNullOrEmpty(file) &&
+                            sourceFiles.TryGetValue(ProjectRelativeSourcePath(file), out var assemblyName) &&
+                            assemblyName == method.Module.Assembly.GetName().Name)
+                        {
+                            interfaceMethod = name;
+                        }
                         if (caller == null)
                         {
-                            var file = frame.GetFileName();
                             var line = frame.GetFileLineNumber();
                             caller = name;
                             if (!string.IsNullOrEmpty(file) && line > 0)
@@ -104,8 +115,7 @@ namespace HM
                         methods.Add(name);
                     }
                     methods.Reverse();
-                    // 界面的接口标题取显示顺序中的第一帧，Caller 单独保留直接调用点及行号。
-                    return new LoadSource(tag, caller ?? "未知调用点", methods.FirstOrDefault(), string.Join(" -> ", methods));
+                    return new LoadSource(tag, caller ?? "未知调用点", interfaceMethod, string.Join(" -> ", methods));
                 }
                 catch (Exception)
                 {
@@ -152,6 +162,74 @@ namespace HM
 
             /// <summary>取得调用来源去重所用的哈希值。</summary>
             public override int GetHashCode() => (Tag, Caller, CallChain).GetHashCode();
+        }
+
+        private static Func<string, string, bool> _interfaceSourceFilter;
+        private static Dictionary<string, string> _interfaceSourceFiles;
+        private static string _projectRoot;
+        private static readonly StringComparison SourcePathComparison = Path.DirectorySeparatorChar == '\\'
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        /// <summary>设置编辑器接口标题的源码范围，建议在进入播放前调用。传 null 恢复默认的 Assets 目录。</summary>
+        /// <param name="filter">接收 Unity 程序集名和脚本路径，返回该文件是否可作为接口来源。</param>
+        public static void SetEditorInterfaceSourceFilter(Func<string, string, bool> filter)
+        {
+            _interfaceSourceFilter = filter;
+            _interfaceSourceFiles = null;
+        }
+
+        private static string ProjectRelativeSourcePath(string path)
+        {
+            path = NormalizePath(path);
+            if (path.StartsWith(_projectRoot, SourcePathComparison)) path = path.Substring(_projectRoot.Length);
+            // Unity 的调试符号可能把同一个文件记为 ./Assets/... 或 ./Library/PackageCache/...。
+            return path.StartsWith("./", StringComparison.Ordinal) ? path.Substring(2) : path;
+        }
+
+        private static Dictionary<string, string> GetInterfaceSourceFiles()
+        {
+            if (_interfaceSourceFiles != null) return _interfaceSourceFiles;
+
+            _projectRoot = NormalizePath(Path.GetDirectoryName(Application.dataPath)) + "/";
+            var files = new Dictionary<string, string>(Path.DirectorySeparatorChar == '\\'
+                ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            try
+            {
+                string managerAssembly = typeof(HMAddressableManager).Assembly.GetName().Name;
+                foreach (var assembly in CompilationPipeline.GetAssemblies(AssembliesType.Editor))
+                {
+                    if (assembly.name == managerAssembly) continue;
+                    foreach (var sourceFile in assembly.sourceFiles)
+                    {
+                        string path = ProjectRelativeSourcePath(sourceFile);
+                        if (!path.EndsWith(".cs", SourcePathComparison)) continue;
+                        bool inAssets = path.StartsWith("Assets/", SourcePathComparison);
+                        if (_interfaceSourceFilter == null && !inAssets) continue;
+                        string logical = path;
+                        if (!inAssets && !path.StartsWith("Packages/", StringComparison.Ordinal))
+                        {
+                            string packagePath = FileUtil.GetLogicalPath(path);
+                            if (!string.IsNullOrEmpty(packagePath)) logical = ProjectRelativeSourcePath(packagePath);
+                        }
+                        if (_interfaceSourceFilter != null && !_interfaceSourceFilter(assembly.name, logical)) continue;
+
+                        files[path] = assembly.name;
+                        // 调试符号和编译清单可能分别使用包的逻辑路径与磁盘路径。
+                        if (logical.StartsWith("Packages/", StringComparison.Ordinal))
+                        {
+                            files[logical] = assembly.name;
+                            string physical = FileUtil.GetPhysicalPath(logical);
+                            if (!string.IsNullOrEmpty(physical)) files[ProjectRelativeSourcePath(physical)] = assembly.name;
+                        }
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                files.Clear();
+                UnityEngine.Debug.LogWarning($"无法读取接口源码范围，将使用加载标签或缺省标题。{exception.Message}");
+            }
+            return _interfaceSourceFiles = files;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
