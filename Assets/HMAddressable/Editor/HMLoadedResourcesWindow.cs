@@ -361,7 +361,7 @@ namespace HM.Editor
                 var content = new GUIContent(titleText, $"直接调用点：{source.Caller}");
                 if (DrawSourceRow(Band.Caller, content, (index, source)))
                 {
-                    DrawSourceRow(Band.Stack, new GUIContent(source.CallChain));
+                    DrawSourceRow(Band.Stack, new GUIContent(source.CallChain), (index, source));
                 }
             }
             if (_visibleSources[index].Length == 0)
@@ -466,7 +466,7 @@ namespace HM.Editor
                     // 标题样式已有上内边距，让两列第一行文字从同一高度开始。
                     title.yMin += StackPadding - _callerStyle.padding.top;
                     GUI.Label(title, "堆栈", _callerStyle);
-                    DrawStackLines(textRect, lines, lineHeight);
+                    DrawStackLines(textRect, lines, lineHeight, key.GetValueOrDefault().Source);
                     EditorGUIUtility.AddCursorRect(row.rect, MouseCursor.Link);
                     if (GUI.Button(row.rect, CopyStack, GUIStyle.none))
                     {
@@ -490,7 +490,7 @@ namespace HM.Editor
             }
         }
 
-        private void DrawStackLines(Rect textRect, GUIContent[] lines, float lineHeight)
+        private void DrawStackLines(Rect textRect, GUIContent[] lines, float lineHeight, HMAddressableManager.LoadSource source)
         {
             if (Event.current.type != EventType.Repaint)
             {
@@ -505,13 +505,30 @@ namespace HM.Editor
                 Repaint();
             }
             var lineRect = new Rect(textRect.x, textRect.y + StackPadding, textRect.width, lineHeight);
+            int lineStart = 0;
+            int interfaceEnd = source.InterfaceStart + (source.InterfaceMethod?.Length ?? 0);
             foreach (var line in lines)
             {
                 if (lineRect.yMax > textRect.yMax)
                 {
                     break;
                 }
+                // 只给落在本行的接口文字加底色，方法名跨行时分别绘制。
+                int start = Mathf.Max(0, source.InterfaceStart - lineStart);
+                int end = Mathf.Min(line.text.Length, interfaceEnd - lineStart);
+                if (start < end)
+                {
+                    var measure = new Rect(0f, 0f, Mathf.Max(lineRect.width, _stackStyle.CalcSize(line).x + 1f), lineHeight);
+                    float left = _stackStyle.GetCursorPixelPosition(measure, line, start).x;
+                    float right = _stackStyle.GetCursorPixelPosition(measure, line, end).x;
+                    var highlight = Rect.MinMaxRect(Mathf.Min(lineRect.xMax, lineRect.x + left), lineRect.y,
+                        Mathf.Min(lineRect.xMax, lineRect.x + right), lineRect.yMax);
+                    EditorGUI.DrawRect(highlight, new Color(0.12f, 0.36f, 0.60f));
+                    EditorGUI.DrawRect(new Rect(highlight.x, highlight.yMax - 1f, highlight.width, 1f),
+                        new Color(0.53f, 0.83f, 1f));
+                }
                 GUI.Label(lineRect, line, _stackStyle);
+                lineStart += line.text.Length;
                 lineRect.y += lineHeight + StackLineGap;
             }
         }

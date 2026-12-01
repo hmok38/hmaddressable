@@ -20,16 +20,19 @@ namespace HM
         /// <summary>保存一次调用的业务标签、直接调用点和当时可见的调用链。</summary>
         internal readonly struct LoadSource : IEquatable<LoadSource>
         {
+            private const string FrameSeparator = " -> ";
             internal readonly string Tag;
             internal readonly string Caller;
             internal readonly string InterfaceMethod;
+            internal readonly int InterfaceStart;
             internal readonly string CallChain;
 
-            private LoadSource(string tag, string caller, string interfaceMethod, string callChain)
+            private LoadSource(string tag, string caller, string interfaceMethod, int interfaceStart, string callChain)
             {
                 Tag = tag;
                 Caller = caller;
                 InterfaceMethod = interfaceMethod;
+                InterfaceStart = interfaceStart;
                 CallChain = callChain;
             }
 
@@ -71,6 +74,7 @@ namespace HM
                     var methods = new List<string>();
                     string caller = null;
                     string interfaceMethod = null;
+                    int interfaceStart = -1;
                     var sourceFiles = GetInterfaceSourceFiles();
                     foreach (var frame in frames ?? Array.Empty<StackFrame>())
                     {
@@ -98,6 +102,12 @@ namespace HM
                             assemblyName == method.Module.Assembly.GetName().Name)
                         {
                             interfaceMethod = name;
+                            interfaceStart = 0;
+                        }
+                        else if (interfaceStart >= 0)
+                        {
+                            // 反转后，外层帧和分隔符排在接口之前。记录字符位置可区分堆栈中的同名方法。
+                            interfaceStart += name.Length + FrameSeparator.Length;
                         }
                         if (caller == null)
                         {
@@ -115,12 +125,13 @@ namespace HM
                         methods.Add(name);
                     }
                     methods.Reverse();
-                    return new LoadSource(tag, caller ?? "未知调用点", interfaceMethod, string.Join(" -> ", methods));
+                    return new LoadSource(tag, caller ?? "未知调用点", interfaceMethod, interfaceStart,
+                        string.Join(FrameSeparator, methods));
                 }
                 catch (Exception)
                 {
                     // 某些动态方法没有可读的调试元数据，保留标签并继续正常加载。
-                    return new LoadSource(tag, "无法读取调用栈", null, string.Empty);
+                    return new LoadSource(tag, "无法读取调用栈", null, -1, string.Empty);
                 }
             }
 
