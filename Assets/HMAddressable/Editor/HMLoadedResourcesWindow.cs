@@ -106,13 +106,14 @@ namespace HM.Editor
 
         private void RebuildView()
         {
-            // 保留资源名和来源都匹配的记录，展示层级始终由查看模式决定。
+            // 资源筛选匹配名称或地址，堆栈筛选再限定加载来源。
             int count = _resources?.Length ?? 0;
             var indices = new List<int>(count);
             _visibleSources = new HMAddressableManager.LoadSource[count][];
             for (int i = 0; i < count; i++)
             {
-                if (!string.IsNullOrEmpty(_resourceFilter) && !MatchesFilter(ResourceName(i), _resourceFilter))
+                if (!string.IsNullOrEmpty(_resourceFilter) && !MatchesFilter(_resources[i].Name, _resourceFilter) &&
+                    !MatchesFilter(_resources[i].Address, _resourceFilter))
                 {
                     continue;
                 }
@@ -130,9 +131,9 @@ namespace HM.Editor
                 indices.Add(i);
             }
             var comparer = StringComparer.OrdinalIgnoreCase;
-            string SortKey(int i) => _sortByType ? _resources[i].AssetType : ResourceName(i);
+            string SortKey(int i) => _sortByType ? _resources[i].AssetType : _resources[i].Address;
             var sorted = _ascending ? indices.OrderBy(SortKey, comparer) : indices.OrderByDescending(SortKey, comparer);
-            _visibleResources = sorted.ThenBy(ResourceName, comparer)
+            _visibleResources = sorted.ThenBy(i => _resources[i].Address, comparer)
                 .ThenBy(i => _resources[i].AssetType, comparer)
                 .ThenBy(i => _resources[i].Address, StringComparer.Ordinal).ToArray();
 
@@ -181,7 +182,7 @@ namespace HM.Editor
                     DrawPagination(ItemCount);
                 }
             }
-            string resourceFilter = DrawFilter("筛选资源", "在资源名中查找连续文本，忽略大小写", _resourceFilter);
+            string resourceFilter = DrawFilter("筛选资源", "在资源名或资源地址中查找连续文本，忽略大小写", _resourceFilter);
             string stackFilter = DrawFilter("筛选堆栈", "在标签、接口或堆栈中查找连续文本，忽略大小写", _stackFilter);
             if (byTag != _byTag || resourceFilter != _resourceFilter || stackFilter != _stackFilter)
             {
@@ -327,9 +328,9 @@ namespace HM.Editor
             var rect = GetTableRowRect();
             DrawBand(rect, isParent ? Band.Heading : Band.Detail);
             SplitColumns(rect, out var name, out var type);
-            var title = new GUIContent(ResourceName(index), row.Address);
+            var title = new GUIContent(row.Address, row.Address);
             EditorGUI.LabelField(type, row.AssetType);
-            // 给按钮单独留出点击区域；较长的资源名在按钮前截断。
+            // 地址较长时截断显示，为右侧的查找按钮保留点击区域。
             const float buttonWidth = 40f;
             float buttonX = Mathf.Min(name.x + 24f + EditorStyles.label.CalcSize(title).x,
                 Mathf.Max(name.x, name.xMax - buttonWidth - 2f));
@@ -366,12 +367,6 @@ namespace HM.Editor
             }
         }
 
-        private string ResourceName(int index)
-        {
-            var row = _resources[index];
-            return string.IsNullOrEmpty(row.Name) ? row.Address : row.Name;
-        }
-
         private void PingResource(int index)
         {
             var row = _resources[index];
@@ -401,7 +396,7 @@ namespace HM.Editor
             var asset = path == null ? null : AssetDatabase.LoadMainAssetAtPath(path);
             if (asset == null)
             {
-                ShowNotification(new GUIContent($"无法在当前工程定位资源：{ResourceName(index)}"));
+                ShowNotification(new GUIContent($"无法在当前工程定位资源：{row.Address}"));
                 return;
             }
             if (asset.name != row.Name || asset.GetType().Name != row.AssetType)

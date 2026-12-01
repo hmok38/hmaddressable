@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks.CompilerServices;
 using UnityEngine;
 
 namespace HM
@@ -30,15 +31,37 @@ namespace HM
                 CallChain = callChain;
             }
 
+            [ThreadStatic] private static LoadSource? _forwardedSource;
+
+            // 子加载在第一个 await 前取走来源。任务返回后立即还原，其他并发请求各自保留自己的来源。
+            internal UniTask<T> StartChild<T>(Func<UniTask<T>> start)
+            {
+                var previous = _forwardedSource;
+                _forwardedSource = this;
+                try { return start(); }
+                finally { _forwardedSource = previous; }
+            }
+
+            internal static LoadSource TakeForwarded()
+            {
+                var source = _forwardedSource.GetValueOrDefault();
+                _forwardedSource = null;
+                return source;
+            }
+
             [MethodImpl(MethodImplOptions.NoInlining)]
             internal static LoadSource Capture(string tag)
             {
+                if (_forwardedSource.HasValue)
+                {
+                    return TakeForwarded();
+                }
                 if (!Application.isPlaying)
                 {
                     return default;
                 }
 
-                // 在同步入口拍下真实调用栈。只跳过开头的 HM 加载入口，保留所有外部调用方。
+                // 在首次等待前采集。先还原 async 方法名，再跳过加载入口及其 UniTask 启动帧。
                 tag = tag ?? string.Empty;
                 try
                 {
@@ -48,7 +71,7 @@ namespace HM
                     foreach (var frame in frames ?? Array.Empty<StackFrame>())
                     {
                         var method = frame.GetMethod();
-                        if (method == null || (caller == null && method.DeclaringType == typeof(HMAddressableManager)))
+                        if (method == null)
                         {
                             continue;
                         }
@@ -57,6 +80,11 @@ namespace HM
                         if (type != null && type.IsGenericType)
                         {
                             type = type.GetGenericTypeDefinition();
+                        }
+                        if (caller == null && (type == typeof(HMAddressableManager) ||
+                            (type == typeof(AsyncUniTaskMethodBuilder<>) && method.Name == "Start")))
+                        {
+                            continue;
                         }
                         var name = type == null ? method.Name : $"{type.FullName}.{method.Name}";
                         if (caller == null)
