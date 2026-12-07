@@ -11,6 +11,11 @@ using Cysharp.Threading.Tasks.CompilerServices;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
+#if UNITY_6000_3_OR_NEWER
+using ResourceObjectId = UnityEngine.EntityId;
+#else
+using ResourceObjectId = System.Int32;
+#endif
 
 namespace HM
 {
@@ -253,13 +258,18 @@ namespace HM
             }
         }
 
-        internal static (string Name, string Address, string AssetType, int InstanceId, string InternalId,
+        internal static (string Name, string Address, string AssetType, ResourceObjectId ObjectId, string InternalId,
             LoadSource[] Sources)[] GetEditorLoadedResources()
         {
-            // 窗口通过实例 ID 和目录中的资源标识定位工程文件，快照不持有资源对象或句柄。
+            // 窗口通过对象 ID 和目录中的资源标识定位工程文件，快照不持有资源对象或句柄。
             return ResourceLoads.Values.Where(load => load.Resource != null && load.Completion.Task.Status == UniTaskStatus.Succeeded)
                 .Select(load => (Name: load.Resource.name, Address: load.Address, AssetType: load.Resource.GetType().Name,
-                    InstanceId: load.Resource.GetInstanceID(), InternalId: load.Location?.InternalId,
+#if UNITY_6000_3_OR_NEWER
+                    ObjectId: load.Resource.GetEntityId(),
+#else
+                    ObjectId: load.Resource.GetInstanceID(),
+#endif
+                    InternalId: load.Location?.InternalId,
                     Sources: load.Sources?.OrderBy(source => source.Caller, StringComparer.Ordinal)
                         .ThenBy(source => source.Tag, StringComparer.Ordinal)
                         .ThenBy(source => source.CallChain, StringComparer.Ordinal).ToArray() ?? Array.Empty<LoadSource>()))

@@ -6,6 +6,11 @@ using UnityEditor.AddressableAssets;
 using UnityEditor.AddressableAssets.Settings;
 using UnityEngine;
 using UnityEngine.ResourceManagement.Util;
+#if UNITY_6000_3_OR_NEWER
+using ResourceObjectId = UnityEngine.EntityId;
+#else
+using ResourceObjectId = System.Int32;
+#endif
 
 namespace HM.Editor
 {
@@ -35,7 +40,7 @@ namespace HM.Editor
             Stack
         }
 
-        private (string Name, string Address, string AssetType, int InstanceId, string InternalId,
+        private (string Name, string Address, string AssetType, ResourceObjectId ObjectId, string InternalId,
             HMAddressableManager.LoadSource[] Sources)[] _resources;
         private int[] _visibleResources = Array.Empty<int>();
         private HMAddressableManager.LoadSource[][] _visibleSources;
@@ -373,10 +378,20 @@ namespace HM.Editor
         private void PingResource(int index)
         {
             var row = _resources[index];
-            if (AssetDatabase.Contains(row.InstanceId))
+            if (AssetDatabase.Contains(row.ObjectId))
             {
-                EditorGUIUtility.PingObject(row.InstanceId);
+#if UNITY_6000_3_OR_NEWER && !UNITY_6000_6_OR_NEWER
+                // Unity 6.3 已支持 EntityId，但 PingObject 仍需传入对象。
+                var target = EditorUtility.EntityIdToObject(row.ObjectId);
+                if (target != null)
+                {
+                    EditorGUIUtility.PingObject(target);
+                    return;
+                }
+#else
+                EditorGUIUtility.PingObject(row.ObjectId);
                 return;
+#endif
             }
 
             // 从 Bundle 加载的对象可能没有工程路径。只在点击时查找对应的源文件。
