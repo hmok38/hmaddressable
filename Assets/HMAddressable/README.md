@@ -55,59 +55,22 @@ by:黄敏
 
 ---
 
-**编辑器生命周期回调：**
+## 资源构建生命周期回调
 
-业务脚本可以实现以下接口，放在业务项目的 Editor 目录或仅 Editor 的程序集中。使用自定义程序集时添加对 `HMAddressable.Editor` 的引用，并使用 `HM.Editor` 命名空间中的接口。
+在项目的 `Editor` 目录中创建具有公共无参构造函数的普通 C# 类，按需实现 `HM.Editor` 下的一个或多个接口。插件会自动发现并调用这些类，无需手动注册。
 
-| 接口 | 回调方法 | 调用时机 |
+| 阶段 | 接口 | 可执行的操作 |
 |---|---|---|
-| `IHMAddressablesBeforeUpdateGroups` | `OnBeforeUpdateGroups(HMAddressablesBuildContext context)` | 读取具体配置、校验和扫描目录之前，适合切换渠道配置和准备资源 |
-| `IHMAddressablesAfterUpdateGroups` | `OnAfterUpdateGroups(HMAddressablesBuildContext context)` | 分组、重复依赖或热更迁移完成后，最终 Label 校验之前 |
-| `IHMAddressablesBeforeBuildAssets` | `OnBeforeBuildAssets(HMAddressablesBuildContext context)` | 分组整理成功、进入原生资源构建之前 |
-| `IHMAddressablesAfterBuildAssets` | `OnAfterBuildAssets(HMAddressablesBuildContext context, AddressablesPlayerBuildResult result)` | 资源构建和插件检查通过后，保存与刷新之前 |
+| 更新分组前 | `IHMAddressablesBeforeUpdateGroups` | 在目录校验和扫描前切换配置、生成并导入资源、调整打包模式 |
+| 更新分组后 | `IHMAddressablesAfterUpdateGroups` | 在最终 Label 校验前检查分组结果或调整 Address |
+| 打包资源前 | `IHMAddressablesBeforeBuildAssets` | 在 Addressables 开始构建前检查 Profile 和构建条件 |
+| 打包资源后 | `IHMAddressablesAfterBuildAssets` | 在构建和插件检查通过后读取构建结果、检查或整理产物 |
 
-四个一键构建菜单及对应公共方法依次触发这四个阶段；两个独立分组入口只触发分组前后。直接使用原生 Addressables 构建入口、构建 Player 或进入播放模式不会因此触发这些接口。
+**HMAA资源管理** 下的独立分组入口只执行前两个阶段。一键构建母包或热更资源时，插件按表中顺序执行四个阶段。直接从原生 Addressables 窗口构建、构建 Player 或进入播放模式不会触发这些接口。
 
-接口继承 Unity 的 `IOrderedCallback`，实现类提供 `public int callbackOrder { get; }`。数值越小越先执行，负值有效；相同数值按程序集名称、类型完整名称排序。顺序只在同一阶段内比较。
+每个实现类都要提供 `callbackOrder` 属性，例如 `public int callbackOrder => 0;`。同一阶段内数值越小越先执行。所有阶段共享本次操作的 `HMAddressablesBuildContext`，只有 `OnBeforeUpdateGroups` 可以给 `context.Config` 赋值。
 
-插件通过 `TypeCache` 自动发现当前编辑器已加载程序集中的实现，无需手动注册。实现类必须是具有公共无参构造函数的普通 C# 类；抽象类和未闭合泛型不参与调用。一个类可以实现多个接口，同一次操作复用同一实例，下次操作重新创建；不同阶段需要不同顺序时使用不同实现类。
-
-`context` 提供 `BuildTarget`、`IsContentUpdate`、`IsTest`、`PlatformConfig`、`Config` 和 `Settings`。第一次整理母包时，前置回调中的 `Settings` 可能为空，当前平台也可能尚未关联具体配置。
-
-微信和抖音通常共用当前工程的 WebGL 平台条目。可在分组前根据业务项目已有的渠道标识，直接将 `context.Config` 赋值为对应的 `HMAddressablesConfig` 资产。赋值会同步修改平台表的真实映射并标记待保存，后续分组和构建立即使用新配置。缺少当前平台条目时自动补充；存在重复条目、传入空值或未保存的对象时明确报错。分组前回调结束后，再给 `context.Config` 赋值会报错。
-
-以下示例固定选择一份微信配置，展示接入方式。路径仅作示例，使用时替换为业务渠道选择的真实配置路径；通用插件不提供微信或抖音的渠道判断代码。
-
-```csharp
-using HM;
-using HM.Editor;
-using UnityEditor;
-
-/// <summary>在 WebGL 分组前选择项目指定的资源配置。</summary>
-public sealed class SelectWebGlBuildConfig : IHMAddressablesBeforeUpdateGroups
-{
-    /// <summary>在默认顺序为 0 的回调之前选择配置。</summary>
-    public int callbackOrder => -100;
-
-    /// <summary>选择已保存的配置资产，由插件同步当前平台映射。</summary>
-    public void OnBeforeUpdateGroups(HMAddressablesBuildContext context)
-    {
-        if (context.BuildTarget != BuildTarget.WebGL)
-        {
-            return;
-        }
-
-        context.Config = AssetDatabase.LoadAssetAtPath<HMAddressablesConfig>(
-            "Assets/BuildConfigs/ConfigHMAddressablesForWeiChat.asset");
-    }
-}
-```
-
-配置切换和资源生成须在前置回调同步返回前完成，新资源要完成必要的导入。修改具体配置资产的字段时，由业务回调调用 `EditorUtility.SetDirty`；`context.Config` 的赋值已自动标记平台表。成功后沿用插件的保存流程，保留配置修改，恢复由打包人员自行处理。
-
-分组后的回调适合检查结果或修改 Address 等信息。打包模式、资源归属和影响依赖或分片的配置要在分组前准备，后面的回调不会重新分析依赖。热更仍保留已发布组的打包模式，并使用相应渠道的母包 state、累计更新组和 Catalog 地址；渠道切换不自动隔离 WebGL 的 state 或产物目录。
-
-回调在编辑器主线程同步、串行执行，不要使用 `async void`，也不要在回调中再次调用分组或构建入口。构造、读取顺序或执行回调失败会中止后续操作，并报告阶段与实现类；取消保留取消语义。分组后失败沿用现有快照恢复范围，前置回调生成的资源和切换的渠道配置不保证自动恢复。构建失败或热更 Shader 检查失败时不触发打包后回调；打包后处理失败时，已经生成的产物可能仍存在。
+详见[生命周期回调使用手册](Documentation~/com.hm.hmaddressable.md)，包含六个菜单对应的公共方法、四个回调的完整示例、配置切换和异常处理。
 
 ---
 

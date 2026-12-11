@@ -57,6 +57,25 @@ by:黄敏
 
 ---
 
+## 资源构建生命周期回调
+
+在项目的 `Editor` 目录中创建具有公共无参构造函数的普通 C# 类，按需实现 `HM.Editor` 下的一个或多个接口。插件会自动发现并调用这些类，无需手动注册。
+
+| 阶段 | 接口 | 可执行的操作 |
+|---|---|---|
+| 更新分组前 | `IHMAddressablesBeforeUpdateGroups` | 在目录校验和扫描前切换配置、生成并导入资源、调整打包模式 |
+| 更新分组后 | `IHMAddressablesAfterUpdateGroups` | 在最终 Label 校验前检查分组结果或调整 Address |
+| 打包资源前 | `IHMAddressablesBeforeBuildAssets` | 在 Addressables 开始构建前检查 Profile 和构建条件 |
+| 打包资源后 | `IHMAddressablesAfterBuildAssets` | 在构建和插件检查通过后读取构建结果、检查或整理产物 |
+
+**HMAA资源管理** 下的独立分组入口只执行前两个阶段。一键构建母包或热更资源时，插件按表中顺序执行四个阶段。直接从原生 Addressables 窗口构建、构建 Player 或进入播放模式不会触发这些接口。
+
+每个实现类都要提供 `callbackOrder` 属性，例如 `public int callbackOrder => 0;`。同一阶段内数值越小越先执行。所有阶段共享本次操作的 `HMAddressablesBuildContext`，只有 `OnBeforeUpdateGroups` 可以给 `context.Config` 赋值。
+
+详见[生命周期回调使用手册](Assets/HMAddressable/Documentation~/com.hm.hmaddressable.md)，包含六个菜单对应的公共方法、四个回调的完整示例、配置切换和异常处理。
+
+---
+
 **基于长期 debug 分支的热更测试：**
 
 1. 新母包周期从 `develop` 创建 `debug/5.0.0`，使用“一键打出包资源(测试包)”并打出测试游戏包。修复在 `develop` 完成，再将业务修复同步到 `debug/5.0.0`。测试完毕后提交最终构建数据，长期保留该分支。
