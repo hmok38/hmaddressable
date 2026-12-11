@@ -20,13 +20,12 @@ using Object = UnityEngine.Object;
 
 namespace HM.Editor
 {
-    /// <summary>
-    /// 依赖 com.unity.addressables.cn 包,不过会自动从unity中获取 by :hmok
-    /// 输入: https://github.com/Cysharp/UniTask.git?path=src/UniTask/Assets/Plugins/UniTask 有时候会输入失败,多试几次
-    /// 实在不行就去 https://github.com/Cysharp/UniTask.git 下载unityPackage包
-    /// </summary>
+    /// <summary>编排资源分组、母包和热更资源构建，并在各阶段执行扩展回调。</summary>
     public class HMAddressablesEditor : MonoBehaviour
     {
+        private static bool _isExecutingOperation;
+
+        /// <summary>当前平台映射的资源配置，在分组前回调完成后参与校验和构建。</summary>
         public static HMAddressablesConfig ConfigHmAddressables
         {
             get
@@ -36,6 +35,7 @@ namespace HM.Editor
             }
         }
 
+        /// <summary>记录各平台资源配置引用的平台配置资产。</summary>
         public static HMAddressablePlatformConfig PlatformConfig
         {
             get { return HMAddressableManager.HMAddressablePlatformConfig; }
@@ -88,21 +88,18 @@ namespace HM.Editor
             }
         }
 
+        /// <summary>执行四个生命周期阶段，整理并构建正式母包资源。</summary>
         [UnityEditor.MenuItem("HMAA资源管理/****一键打出包资源(正式包)****", false, 3)]
         public static void BuildAddressablesAssetsMenuItem()
         {
-            RefreshAASetting(false);
-            BuildAsset();
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: false, isTest: false, buildAssets: true);
         }
 
+        /// <summary>执行四个生命周期阶段，整理并构建正式热更资源。</summary>
         [UnityEditor.MenuItem("HMAA资源管理/****一键打更新资源包(正式包)****", false, 4)]
         public static void BuildUpdateMenuItem()
         {
-            UpdateAASetting(false);
-
-            BuildUpdateAsset();
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: true, isTest: false, buildAssets: true);
         }
 
         [UnityEditor.MenuItem(
@@ -120,20 +117,18 @@ namespace HM.Editor
 ");
         }
 
+        /// <summary>执行四个生命周期阶段，整理并构建测试母包资源。</summary>
         [UnityEditor.MenuItem("HMAA资源管理/********一键打出包资源(测试包)********", false, 6)]
         public static void BuildAddressablesTestAssetsMenuItem()
         {
-            RefreshAASetting(true);
-            BuildAsset();
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: false, isTest: true, buildAssets: true);
         }
 
+        /// <summary>执行四个生命周期阶段，整理并构建测试热更资源。</summary>
         [UnityEditor.MenuItem("HMAA资源管理/********一键打更新资源包(测试包)********", false, 7)]
         public static void BuildUpdateTestMenuItem()
         {
-            UpdateAASetting(true);
-            BuildUpdateAsset();
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: true, isTest: true, buildAssets: true);
         }
 
         [UnityEditor.MenuItem(@"HMAA资源管理/====================独立配置<不需要可以无视>==========================", false, 8)]
@@ -147,13 +142,11 @@ namespace HM.Editor
             BuildAddressablesSettingsMenuItem(false);
         }
 
+        /// <summary>执行分组前后回调并整理母包分组，保存配置，不构建资源。</summary>
+        /// <param name="beTest">是否使用测试环境的资源地址与 Profile。</param>
         public static void BuildAddressablesSettingsMenuItem(bool beTest)
         {
-            //设置
-            RefreshAASetting(beTest);
-            Debug.Log("\"更新(创建)资源分组并处理重复依赖 <更新包阶段禁止使用> 不会修改旧组的加密设定\" 完毕");
-            //刷新显示
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: false, isTest: beTest, buildAssets: false);
         }
 
         [UnityEditor.MenuItem("HMAA资源管理/检查资源升级并设置升级组 <发布阶段禁止使用> ", false, 10)]
@@ -162,11 +155,11 @@ namespace HM.Editor
             CheckForContentUpdateRestructionsMenuItem(false);
         }
 
+        /// <summary>执行分组前后回调并整理热更分组，保存配置，不构建资源。</summary>
+        /// <param name="beTest">是否使用测试环境的资源地址与 Profile。</param>
         public static void CheckForContentUpdateRestructionsMenuItem(bool beTest)
         {
-            UpdateAASetting(beTest);
-            Debug.Log("\"更新(创建)资源分组并处理重复依赖 <更新包阶段禁止使用> 不会修改旧组的加密设定\" 完毕");
-            SaveAssetAndRefresh();
+            ExecuteOperation(isContentUpdate: true, isTest: beTest, buildAssets: false);
         }
 
         [UnityEditor.MenuItem(
@@ -211,42 +204,115 @@ namespace HM.Editor
 
         //========================private Coder Review=========
 
-        /// <summary>
-        /// 刷新AA资源设置
-        /// </summary>
-        private static void RefreshAASetting(bool beTest)
+        /// <summary>先允许回调切换配置，再整理分组、按需构建并保存，退出时解除重入保护。</summary>
+        private static void ExecuteOperation(bool isContentUpdate, bool isTest, bool buildAssets)
         {
-            var groupInfos = ValidateBuildInputs(false, beTest, out _);
+            if (_isExecutingOperation)
+            {
+                throw new InvalidOperationException("HMAA 分组或构建操作尚未结束，不能重复进入或从回调中再次调用。");
+            }
+
+            _isExecutingOperation = true;
+            try
+            {
+                var platformConfig = PlatformConfig;
+                if (platformConfig == null)
+                {
+                    throw new InvalidOperationException("HMAA 平台配置表不存在，无法执行分组或资源构建。");
+                }
+
+                var context = new HMAddressablesBuildContext(platformConfig,
+                    EditorUserBuildSettings.activeBuildTarget, isContentUpdate, isTest);
+                var callbacks = new HMAddressablesCallbackRunner();
+
+                // 不提前读取 CurrentConfig 或扫描目录，先让项目选择本次渠道配置并准备资源。
+                context.CanChangeConfig = true;
+                try
+                {
+                    callbacks.Invoke<IHMAddressablesBeforeUpdateGroups>("更新分组前",
+                        callback => callback.OnBeforeUpdateGroups(context));
+                }
+                finally
+                {
+                    context.CanChangeConfig = false;
+                }
+
+                if (isContentUpdate)
+                {
+                    UpdateAASetting(context, callbacks);
+                }
+                else
+                {
+                    RefreshAASetting(context, callbacks);
+                }
+
+                if (buildAssets)
+                {
+                    if (isContentUpdate)
+                    {
+                        BuildUpdateAsset(context, callbacks);
+                    }
+                    else
+                    {
+                        BuildAsset(context, callbacks);
+                    }
+                }
+                else
+                {
+                    Debug.Log(isContentUpdate ? "HMAA 热更资源分组整理完成。" : "HMAA 母包资源分组整理完成。");
+                }
+
+                SaveAssetAndRefresh();
+            }
+            finally
+            {
+                _isExecutingOperation = false;
+            }
+        }
+
+        /// <summary>
+        /// 整理母包分组，在快照保护内执行分组后回调并校验最终 Label。
+        /// </summary>
+        private static void RefreshAASetting(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
+        {
+            var groupInfos = ValidateBuildInputs(false, context.IsTest, out _);
             if (!BuildUtility.CheckModifiedScenesAndAskToSave())
+            {
                 throw new OperationCanceledException("未保存场景或取消了保存，已停止母包资源整理和后续打包，未修改资源组。");
+            }
+
             CheckAndCreateSetting();
             WithGroupSettingsSnapshot(settings =>
             {
                 SetDataBuilder();
                 SetProfiles();
-                SetActiveProfiles(beTest);
+                SetActiveProfiles(context.IsTest);
                 SynchronizeGroupsAndDependencies(settings, groupInfos);
+                callbacks.Invoke<IHMAddressablesAfterUpdateGroups>("更新分组后",
+                    callback => callback.OnAfterUpdateGroups(context));
+                HMGroupLabelsEditor.ValidateLabels(settings, groupInfos, false);
             });
         }
 
         /// <summary>
-        /// 刷新更新资源设置
+        /// 整理热更分组，在快照保护内执行分组后回调并校验最终 Label。
         /// </summary>
-        /// <param name="beTest"></param>
-        private static void UpdateAASetting(bool beTest)
+        private static void UpdateAASetting(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
         {
-            var groupInfos = ValidateBuildInputs(true, beTest, out var motherState);
+            var groupInfos = ValidateBuildInputs(true, context.IsTest, out var motherState);
             var motherMembers = motherState.cachedInfos.Where(info => info != null)
                 .Select(info => (info.asset.guid.ToString(), info.groupGuid)).ToHashSet();
             WithGroupSettingsSnapshot(settings =>
             {
                 SetDataBuilder();
                 SetProfiles();
-                SetActiveProfiles(beTest);
+                SetActiveProfiles(context.IsTest);
                 CreateGroups(groupInfos, true);
                 SetAssetsToGroup(groupInfos, motherMembers);
                 SetAllGroupSchema(groupInfos, true);
                 CheckForContentUpdateRestructions();
+                callbacks.Invoke<IHMAddressablesAfterUpdateGroups>("更新分组后",
+                    callback => callback.OnAfterUpdateGroups(context));
                 HMGroupLabelsEditor.ValidateLabels(settings, groupInfos, true);
             });
         }
@@ -534,9 +600,12 @@ namespace HM.Editor
         }
 
 
-        private static void BuildAsset()
+        /// <summary>执行构建前回调，构建并检查母包结果，成功后调用产物处理回调。</summary>
+        private static void BuildAsset(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
         {
             SetDataBuilder();
+            callbacks.Invoke<IHMAddressablesBeforeBuildAssets>("打包资源前",
+                callback => callback.OnBeforeBuildAssets(context));
 
             AddressableAssetSettings.BuildPlayerContent(out AddressablesPlayerBuildResult result);
             if (result == null)
@@ -551,20 +620,21 @@ namespace HM.Editor
                     "Addressables 母包资源构建失败：" + result.Error);
             }
 
-            Debug.Log("打出包资源完成");
             SetUsePlayAssetDeliveryBundles(result);
+            callbacks.Invoke<IHMAddressablesAfterBuildAssets>("打包资源后",
+                callback => callback.OnAfterBuildAssets(context, result));
+            Debug.Log("打出包资源完成");
         }
 
-        private static void BuildUpdateAsset()
+        /// <summary>执行构建前回调，构建热更并检查内置 Shader，全部通过后调用产物处理回调。</summary>
+        private static void BuildUpdateAsset(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
         {
-            //检查依赖关系-升级包不能检查依赖关系,因为新的依赖关系组会发布成本地包
-
-
             var contentStateDataPath = GetContentStatePath();
             var cacheDataOld = LoadContentStateForUpdate();
 
-            //打资源包
-
+            // 沿用母包 state；热更不重新分析重复依赖，避免改变已发布的分组。
+            callbacks.Invoke<IHMAddressablesBeforeBuildAssets>("打包资源前",
+                callback => callback.OnBeforeBuildAssets(context));
             AddressablesPlayerBuildResult result = ContentUpdateScript.BuildContentUpdate(
                 AddressableAssetSettingsDefaultObject.Settings,
                 contentStateDataPath);
@@ -590,6 +660,8 @@ namespace HM.Editor
                     "请根据上一条错误日志修复，并恢复到打更新资源包之前再重新构建。");
             }
 
+            callbacks.Invoke<IHMAddressablesAfterBuildAssets>("打包资源后",
+                callback => callback.OnAfterBuildAssets(context, result));
             Debug.Log("更新资源包打包完成");
         }
 
@@ -851,7 +923,6 @@ namespace HM.Editor
             }
             DeleteEmptyGroup();
             ClearGroupMissingReferences();
-            HMGroupLabelsEditor.ValidateLabels(settings, groupInfos, false);
             ConfigHmAddressables.CanonicalizePlayerGroupPaths();
         }
 
