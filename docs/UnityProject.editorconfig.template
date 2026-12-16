@@ -1,12 +1,13 @@
 # Unity 项目 EditorConfig 通用模板
 # 依据：公司 CodeStyleGuide、CodeStructureGuide，以及目标项目已确认的补充规范。
-# 模板维护日期：2026-11-24。
+# 模板维护日期：2026-12-15。
 # 基线：文本默认 LF，Windows 批处理使用 CRLF；手写文本使用 UTF-8（无 BOM）；
 # 格式/可见性 warning；命名 suggestion；
 # var、this.、表达式体和 new() 不强制；120 字符尽量换行；普通异步方法建议 Async 后缀。
 #
 # 使用与维护：
-# 1. 本模板文件名不自动生效；复制到项目根目录并重命名为 .editorconfig，随 Git 提交。
+# 1. 本模板文件名不自动生效。按分发包的 SETUP.md 核对工程根和有效父级配置后，再创建或合并 .editorconfig。
+#    需要继承上级配置的子工程省略下方 root = true，只补充该工程需要的规则。
 # 2. 所有 C# 默认应用 A；新项目只需核对 B/C 例外及 D 文档/配置范围。
 # 3. 以后升级模板时保留项目登记，审核差异后同步；不要直接覆盖已登记的特殊边界。
 # 4. 本文件不启动自动保存、Unity Reload、构建或批量迁移；新旧代码都会命中规则。
@@ -73,7 +74,7 @@
 # https://www.jetbrains.com/help/rider/EditorConfig_CSHARP_LineBreaksPageSchema.html
 # https://www.jetbrains.com/help/rider/EditorConfig_CSHARP_BlankLinesPageScheme.html
 
-# 仓库为规则边界，不继承父目录中的 .editorconfig。
+# 仅当此目录是配置边界时保留此项。它会停止向上查找父目录的 .editorconfig。
 root = true
 
 # 文本默认使用 LF；Windows 批处理在 D 中覆盖，生成及第三方 C# 在 B 中撤销。
@@ -350,7 +351,7 @@ dotnet_naming_rule.async_methods.severity = suggestion
 # 命名检查边界：
 # - 枚举成员用 PascalCase、线程静态字段用 t_camelCase；通用 symbol group 不能准确单独筛选。
 # - 已有框架/API 固定拼写和历史名称不得只因命名提示而迁移。
-# - 命名空间单层且与程序集同名、文件与主类型同名、partial 功能名同样需要结构检查。
+# - 结构检查要核对命名空间单层且与程序集同名。普通文件与主类型同名，partial 功能分部按代码规范第 4.3 节命名。
 
 # -----------------------------------------------------------------------------
 # 3. 不强制的语法选择：关闭相关风格诊断，不指定 true/false 偏好。
