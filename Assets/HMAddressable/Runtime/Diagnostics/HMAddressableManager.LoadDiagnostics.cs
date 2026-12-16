@@ -19,7 +19,7 @@ using ResourceObjectId = System.Int32;
 
 namespace HM
 {
-    /// <summary>在编辑器中记录普通资源的加载来源，并提供当前缓存的只读快照。</summary>
+    /// <summary>记录普通资源的加载来源，供编辑器窗口和快照共用。</summary>
     public static partial class HMAddressableManager
     {
         /// <summary>保存一次调用的业务标签、直接调用点和当时可见的调用链。</summary>
@@ -251,7 +251,8 @@ namespace HM
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetEditorLoadSources()
         {
-            // 关闭 Domain Reload 时，上一轮 Play Mode 的调用来源不能带入本轮。
+            // 关闭 Domain Reload 时保留缓存和记录编号，只重置播放会话和调用来源。
+            BeginEditorSnapshotSession();
             foreach (var load in ResourceLoads.Values)
             {
                 load.Sources = null;
@@ -261,19 +262,41 @@ namespace HM
         internal static (string Name, string Address, string AssetType, ResourceObjectId ObjectId, string InternalId,
             LoadSource[] Sources)[] GetEditorLoadedResources()
         {
-            // 窗口通过对象 ID 和目录中的资源标识定位工程文件，快照不持有资源对象或句柄。
-            return ResourceLoads.Values.Where(load => load.Resource != null && load.Completion.Task.Status == UniTaskStatus.Succeeded)
+            // 窗口只保留定位工程文件和显示调用来源需要的数据。
+            return CollectEditorLoadedResources(out _)
                 .Select(load => (Name: load.Resource.name, Address: load.Address, AssetType: load.Resource.GetType().Name,
-#if UNITY_6000_3_OR_NEWER
-                    ObjectId: load.Resource.GetEntityId(),
-#else
-                    ObjectId: load.Resource.GetInstanceID(),
-#endif
-                    InternalId: load.Location?.InternalId,
-                    Sources: load.Sources?.OrderBy(source => source.Caller, StringComparer.Ordinal)
-                        .ThenBy(source => source.Tag, StringComparer.Ordinal)
-                        .ThenBy(source => source.CallChain, StringComparer.Ordinal).ToArray() ?? Array.Empty<LoadSource>()))
+                    ObjectId: GetEditorObjectId(load.Resource), InternalId: load.Location?.InternalId,
+                    Sources: load.GetOrderedSources().ToArray()))
                 .ToArray();
+        }
+
+        private static List<ResourceLoad> CollectEditorLoadedResources(out int loadingCount)
+        {
+            // 只遍历普通资源缓存。多个解析请求可能共用同一条记录，不能再累加 ResolvingLoads。
+            loadingCount = 0;
+            var loaded = new List<ResourceLoad>(ResourceLoads.Count);
+            foreach (var load in ResourceLoads.Values)
+            {
+                var status = load.Completion.Task.Status;
+                if (status == UniTaskStatus.Pending)
+                {
+                    loadingCount++;
+                }
+                else if (status == UniTaskStatus.Succeeded && load.Resource != null)
+                {
+                    loaded.Add(load);
+                }
+            }
+            return loaded;
+        }
+
+        private static ResourceObjectId GetEditorObjectId(UnityEngine.Object resource)
+        {
+#if UNITY_6000_3_OR_NEWER
+            return resource.GetEntityId();
+#else
+            return resource.GetInstanceID();
+#endif
         }
     }
 }

@@ -74,6 +74,8 @@ namespace HM
             public Object Resource;
             public AsyncOperationHandle Handle;
 #if UNITY_EDITOR
+            // 只有 GetOrCreateResourceLoad 新建缓存记录时才取号，命中和并发等待沿用原编号。
+            internal readonly long LoadId = ++_lastEditorLoadId;
             internal HashSet<LoadSource> Sources;
 
             internal void RememberSource(LoadSource source)
@@ -83,6 +85,18 @@ namespace HM
                     Sources ??= new HashSet<LoadSource>();
                     Sources.Add(source);
                 }
+            }
+
+            internal IEnumerable<LoadSource> GetOrderedSources()
+            {
+                if (Sources == null)
+                {
+                    return Array.Empty<LoadSource>();
+                }
+
+                return Sources.OrderBy(source => source.Caller, StringComparer.Ordinal)
+                    .ThenBy(source => source.Tag, StringComparer.Ordinal)
+                    .ThenBy(source => source.CallChain, StringComparer.Ordinal);
             }
 #endif
             public readonly UniTaskCompletionSource<Object> Completion = new UniTaskCompletionSource<Object>();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.AddressableAssets;
@@ -14,7 +15,7 @@ using ResourceObjectId = System.Int32;
 
 namespace HM.Editor
 {
-    /// <summary>按资源名和加载来源筛选播放模式中的资源快照，并定位工程资源。</summary>
+    /// <summary>按资源名和来源查看上次刷新的清单，定位工程资源，并按需保存当前完整快照。</summary>
     internal sealed class HMLoadedResourcesWindow : EditorWindow
     {
         private const string PageSizeKey = "HMAddressable.HMLoadedResourcesWindow.PageSize";
@@ -30,6 +31,11 @@ namespace HM.Editor
         };
 
         private static readonly GUIContent PingButton = new GUIContent("查找", "在 Project 窗口中定位此资源");
+        private static readonly GUIContent SnapshotNameLabel = new GUIContent("快照名称", "留空时使用当前场景名和采集时间");
+        private static readonly GUIContent SaveSnapshotButton = new GUIContent("保存快照",
+            "重新读取管理器中的全部已加载资源并保存为 JSON，不受当前筛选、分页或刷新时间影响");
+        private static readonly GUIContent OpenSnapshotDirectoryButton = new GUIContent("打开快照目录",
+            "打开当前项目的 Logs/HMAA/Snapshots 目录，每次播放的文件分别保存在子目录中");
 
         /// <summary>区分列表主项、来源详情和堆栈的背景。</summary>
         private enum Band
@@ -51,6 +57,9 @@ namespace HM.Editor
         private readonly HashSet<string> _expandedTags = new HashSet<string>(StringComparer.Ordinal);
         private string _resourceFilter = string.Empty;
         private string _stackFilter = string.Empty;
+        private string _snapshotName = string.Empty;
+        private string _snapshotMessage;
+        private MessageType _snapshotMessageType;
         [NonSerialized] private GUIStyle _callerStyle;
         [NonSerialized] private GUIStyle _stackStyle;
         private readonly Dictionary<string, GUIContent[]> _stackLines = new Dictionary<string, GUIContent[]>();
@@ -91,6 +100,10 @@ namespace HM.Editor
 
         private void OnPlayModeChanged(PlayModeStateChange state)
         {
+            if (state == PlayModeStateChange.EnteredPlayMode)
+            {
+                _snapshotMessage = null;
+            }
             if (state == PlayModeStateChange.EnteredPlayMode || state == PlayModeStateChange.EnteredEditMode)
             {
                 Refresh();
@@ -187,6 +200,7 @@ namespace HM.Editor
                     DrawPagination(ItemCount);
                 }
             }
+            DrawSnapshotControls();
             string resourceFilter = DrawFilter("筛选资源", "在资源名或资源地址中查找连续文本，忽略大小写", _resourceFilter);
             string stackFilter = DrawFilter("筛选堆栈", "在标签、接口或堆栈中查找连续文本，忽略大小写", _stackFilter);
             if (byTag != _byTag || resourceFilter != _resourceFilter || stackFilter != _stackFilter)
@@ -216,7 +230,7 @@ namespace HM.Editor
                 if (itemCount == 0)
                 {
                     GUILayout.Label(_resources == null || _resources.Length == 0
-                        ? "当前快照没有已加载资源。" : "没有符合筛选条件的资源。");
+                        ? "上次刷新时没有已加载资源。" : "没有符合筛选条件的资源。");
                 }
                 else if (_byTag)
                 {
@@ -241,6 +255,44 @@ namespace HM.Editor
                         DrawResource(_visibleResources[index], true);
                     }
                 }
+            }
+        }
+
+        private void DrawSnapshotControls()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label(SnapshotNameLabel, GUILayout.Width(56));
+                _snapshotName = EditorGUILayout.TextField(_snapshotName);
+                using (new EditorGUI.DisabledScope(!EditorApplication.isPlaying))
+                {
+                    if (GUILayout.Button(SaveSnapshotButton, GUILayout.ExpandWidth(false)))
+                    {
+                        // 保存直接读取管理器，不改变列表的筛选、展开和分页状态。
+                        bool saved = HMAddressableManager.TrySaveEditorSnapshot(_snapshotName, out string path,
+                            out string error);
+                        _snapshotMessage = saved ? $"已保存快照到 {path}" : error;
+                        _snapshotMessageType = saved ? MessageType.Info : MessageType.Error;
+                    }
+                }
+
+                if (GUILayout.Button(OpenSnapshotDirectoryButton, GUILayout.ExpandWidth(false)))
+                {
+                    string directory = HMAddressableManager.EditorSnapshotRoot;
+                    if (Directory.Exists(directory))
+                    {
+                        EditorUtility.OpenWithDefaultApp(directory);
+                    }
+                    else
+                    {
+                        _snapshotMessage = $"快照目录尚未创建或无法访问。{directory}";
+                        _snapshotMessageType = MessageType.Warning;
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(_snapshotMessage))
+            {
+                EditorGUILayout.HelpBox(_snapshotMessage, _snapshotMessageType);
             }
         }
 

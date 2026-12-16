@@ -55,6 +55,78 @@ by:黄敏
 
 ---
 
+## 保存已加载资源快照
+
+在 Unity 编辑器播放时，可以通过窗口或项目代码保存一份独立的 UTF-8 JSON。停止播放后，直接把文件交给外部工具分析。正式包和真机测试包都不包含快照接口或保存逻辑。
+
+### 从窗口保存
+
+1. 在需要记录的时刻打开 **HMAA资源管理 → 已加载资源**。只使用窗口时，项目无需添加代码。
+2. 填写**快照名称**，例如 `主菜单_首次进入`。留空时使用活动场景名和当前时间。
+3. 点击**保存快照**。窗口显示保存的绝对路径或失败原因。保存会重新读取管理器中的全部记录，保留当前视图、筛选、排序和页码。即使上次刷新后又加载了资源，也不需要先点**刷新**。
+4. 点击**打开快照目录**查看各次播放的子目录。停止播放后仍可打开已有目录，此时保存按钮不可用。
+
+文件保存在使用插件的项目根目录下。每次播放使用独立的 `Logs/HMAA/Snapshots/<SessionId>/`，首次保存时自动创建。示例路径如下。
+
+```text
+Logs/HMAA/Snapshots/20261216_103000_a12fbc34de5678901234567890abcdef/003_主菜单_首次进入.json
+```
+
+文件名以至少三位的采集序号开头。同帧同名保存也会生成不同文件。名称中的中文会保留，路径分隔符、控制字符和 Windows 禁用字符会替换为 `_`。文件名里的名称部分最多使用 64 个 UTF-16 代码单元，JSON 中的 `SnapshotName` 保留完整名称。
+
+### 从项目代码保存
+
+调用方只需引用 `HMAddressable.Runtime`。在项目自己的测试方法中加入以下代码，在播放模式的 Unity 主线程执行。无需打开窗口。若要观察加载完成后的状态，请由项目先等待相应加载结束。
+
+```csharp
+#if UNITY_EDITOR
+if (HM.HMAddressableManager.TrySaveEditorSnapshot("主菜单_首次进入", out string filePath, out string error))
+{
+    UnityEngine.Debug.Log($"资源快照已保存到 {filePath}");
+}
+else
+{
+    UnityEngine.Debug.LogWarning(error);
+}
+#endif
+```
+
+`TrySaveEditorSnapshot` 同步采集一次并写入文件。成功时返回 `true`，`filePath` 为绝对路径，`error` 为空字符串。采集或写入失败时返回 `false`，`filePath` 为空字符串，`error` 说明原因。大清单的采集和写入可能占用当前帧，建议只在需要记录的时刻调用。
+
+只想取得数据时，可以单独调用 `CaptureEditorSnapshot`。下面的代码不创建文件。
+
+```csharp
+#if UNITY_EDITOR
+HM.HMResourceSnapshot snapshot = HM.HMAddressableManager.CaptureEditorSnapshot(null);
+UnityEngine.Debug.Log($"已加载 {snapshot.LoadedCount} 条，加载中 {snapshot.LoadingCount} 条");
+#endif
+```
+
+返回对象由调用方持有。后续加载、释放、增加别名或来源都不会改变它。非播放状态或非主线程直接采集会抛出 `InvalidOperationException`。需要保存时直接调用 `TrySaveEditorSnapshot` 即可，连续调用两个接口会采集两次。
+
+### JSON 字段和统计范围
+
+| 位置 | 字段 | 读取方式 |
+|---|---|---|
+| 根对象 | `SchemaVersion`、`SessionId`、`Sequence`、`SnapshotName` | 格式版本为 1。每次播放生成新会话，采集序号从 1 开始。只采集不保存和采集后写入失败都会占用序号。名称为空时记录自动生成的名称。 |
+| 根对象 | `ProjectName`、`GameVersion`、`HMAAVersion` | 分别取自 `Application.productName`、`Application.version` 和当前 HMAA 包的版本。源仓库从插件的 `package.json` 读取版本，缺少包信息时留空。 |
+| 根对象 | `CaptureTime`、`RunTime`、`FrameCount` | 带时区偏移的 ISO 8601 时间、播放开始后不受 `timeScale` 影响的秒数和当前 Unity 帧号。 |
+| 根对象 | `LoadedCount`、`LoadingCount` | 前者等于 `Resources` 长度。后者只统计 `ResourceLoads` 中尚未完成的记录，不叠加可能指向同一记录的 `ResolvingLoads` 地址解析请求。 |
+| 根对象 | `Resources`、`SourceTable` | 资源数组和本文件独立的来源数组。资源按地址、请求类型、`LoadId` 升序排列。空集合写为 `[]`。 |
+| 资源 | `LoadId`、`Address`、`AssetName` | 缓存记录编号、主地址和对象名。同地址的多条记录分别保留。 |
+| 资源 | `AssetType`、`RequestType` | 实际对象类型和调用方请求类型的完整名称，包含命名空间。 |
+| 资源 | `InternalId`、`ObjectId` | 缓存键中的内部标识和 Unity 对象标识文本。编辑器直读时内部标识为资源路径。Unity 6.3 起使用 `EntityId`，早期版本使用 `InstanceID`。 |
+| 资源 | `GroupFolder`、`Aliases`、`SourceIds` | 已知的资源组目录、其他访问地址数组、来源编号数组。未知目录留空，没有来源的成功记录仍保留。 |
+| 来源 | `SourceId`、`Tag`、`Caller`、`InterfaceMethod`、`CallChain` | 依次是文件内编号、加载标签、直接调用位置、识别出的业务接口和加载时记录的完整可见调用链。未识别的接口留空。 |
+
+用每条资源的 `SourceIds` 在**同一文件**的 `SourceTable` 中查找对应的 `SourceId`。来源按 `Tag`、`Caller` 和 `CallChain` 去重，记录本轮播放中曾经访问该缓存记录的调用位置。来源数量不能推算当前引用数，来源编号也不能跨文件使用。
+
+只在同一 `SessionId` 内用 `LoadId` 识别缓存记录。缓存命中、并发等待和增加别名或来源都沿用原编号。记录移除后重载会取得新编号，加载失败可能造成跳号。关闭 Domain Reload 时，保留的缓存记录和编号计数器会一起保留，调用来源与采集序号按新会话重置。编号不表示引用次数、Unity 对象标识或底层内存是否重新分配。
+
+快照只收录 HMAA 普通资源缓存中加载成功且 Unity 对象仍有效的记录。正在加载的记录只计数，失败记录不计入已加载资源。统计范围不包含场景句柄、间接依赖、动态实例或实际内存占用。采集不会等待后台任务、释放资源或强制执行垃圾回收。
+
+---
+
 ## 资源构建生命周期回调
 
 在项目的 `Editor` 目录中创建具有公共无参构造函数的普通 C# 类，按需实现 `HM.Editor` 下的一个或多个接口。插件会自动发现并调用这些类，无需手动注册。
