@@ -240,25 +240,21 @@ namespace HM.Editor
 
                 if (isContentUpdate)
                 {
-                    UpdateAASetting(context, callbacks);
+                    var labelDiagnostics = UpdateAASetting(context, callbacks);
+                    if (buildAssets)
+                    {
+                        BuildUpdateAsset(context, callbacks, labelDiagnostics);
+                    }
                 }
                 else
                 {
                     RefreshAASetting(context, callbacks);
-                }
-
-                if (buildAssets)
-                {
-                    if (isContentUpdate)
-                    {
-                        BuildUpdateAsset(context, callbacks);
-                    }
-                    else
+                    if (buildAssets)
                     {
                         BuildAsset(context, callbacks);
                     }
                 }
-                else
+                if (!buildAssets)
                 {
                     Debug.Log(isContentUpdate ? "HMAA 热更资源分组整理完成。" : "HMAA 母包资源分组整理完成。");
                 }
@@ -298,24 +294,29 @@ namespace HM.Editor
         /// <summary>
         /// 整理热更分组，在快照保护内执行分组后回调并校验最终 Label。
         /// </summary>
-        private static void UpdateAASetting(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
+        private static HMUpdateLabelDiagnostics UpdateAASetting(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
         {
             var groupInfos = ValidateBuildInputs(true, context.IsTest, out var motherState);
             var motherMembers = motherState.cachedInfos.Where(info => info != null)
                 .Select(info => (info.asset.guid.ToString(), info.groupGuid)).ToHashSet();
+            var labelDiagnostics = new HMUpdateLabelDiagnostics(context.Settings, groupInfos, motherState);
             WithGroupSettingsSnapshot(settings =>
             {
                 SetDataBuilder();
                 SetProfiles();
                 SetActiveProfiles(context.IsTest);
                 CreateGroups(groupInfos, true);
+                // 原同步流程遇到第一个无效条目就会抛出异常，先逐项列出本轮全部风险。
+                labelDiagnostics.ReportRisks();
                 SetAssetsToGroup(groupInfos, motherMembers);
                 SetAllGroupSchema(groupInfos, true);
                 CheckForContentUpdateRestructions();
                 callbacks.Invoke<IHMAddressablesAfterUpdateGroups>("更新分组后",
                     callback => callback.OnAfterUpdateGroups(context));
+                labelDiagnostics.ReportRisks();
                 HMGroupLabelsEditor.ValidateLabels(settings, groupInfos, true);
             });
+            return labelDiagnostics;
         }
 
         private static List<GroupInfo> ValidateBuildInputs(bool beUpdate, bool beTest, out AddressablesContentState state)
@@ -635,7 +636,8 @@ namespace HM.Editor
         }
 
         /// <summary>执行构建前回调，构建热更并检查内置 Shader，全部通过后调用产物处理回调。</summary>
-        private static void BuildUpdateAsset(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks)
+        private static void BuildUpdateAsset(HMAddressablesBuildContext context, HMAddressablesCallbackRunner callbacks,
+            HMUpdateLabelDiagnostics labelDiagnostics)
         {
             var contentStateDataPath = GetContentStatePath();
             var cacheDataOld = LoadContentStateForUpdate();
@@ -643,6 +645,7 @@ namespace HM.Editor
             // 沿用母包 state；热更不重新分析重复依赖，避免改变已发布的分组。
             callbacks.Invoke<IHMAddressablesBeforeBuildAssets>("打包资源前",
                 callback => callback.OnBeforeBuildAssets(context));
+            labelDiagnostics.ReportRisks();
             AddressablesPlayerBuildResult result = ContentUpdateScript.BuildContentUpdate(
                 AddressableAssetSettingsDefaultObject.Settings,
                 contentStateDataPath);
@@ -727,7 +730,7 @@ namespace HM.Editor
                    internalId.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private static string GetBundleFileName(string internalId)
+        internal static string GetBundleFileName(string internalId)
         {
             string normalizedId = (internalId ?? string.Empty).Replace('\\', '/');
             int parameterIndex = normalizedId.IndexOfAny(new[] { '?', '#' });

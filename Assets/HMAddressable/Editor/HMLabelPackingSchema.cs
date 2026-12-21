@@ -7,12 +7,12 @@ using UnityEngine;
 
 namespace HM.Editor
 {
-    /// <summary>保存母包分片的平台、目录合包成员和共享条目的归属，供热更识别已发布的标签。</summary>
+    /// <summary>保存母包分片的平台、目录成员、独立和共享 Label，供热更核对已发布的归属。</summary>
     public sealed class HMLabelPackingSchema : AddressableAssetGroupSchema
     {
-        /// <summary>文件移动或条目迁入更新组后，仍可按母包 GUID 找回共享 Label。</summary>
+        /// <summary>文件移动或条目迁入更新组后，仍可按资源 GUID 查到母包 Label。</summary>
         [Serializable]
-        internal struct SharedEntry
+        internal struct LabelEntry
         {
             [SerializeField] internal string Guid;
             [SerializeField] internal string Label;
@@ -22,23 +22,36 @@ namespace HM.Editor
         private BuildTarget _buildTarget;
 
         [SerializeField, HideInInspector]
-        private SharedEntry[] _sharedEntries = Array.Empty<SharedEntry>();
+        private LabelEntry[] _sharedEntries = Array.Empty<LabelEntry>();
+
+        // 仅供热更诊断。热更不会用这份记录改写当前条目。
+        [SerializeField, HideInInspector]
+        private LabelEntry[] _customEntries = Array.Empty<LabelEntry>();
 
         // 旧母包没有这份记录，热更时仍要求原有分片 Label。
         [SerializeField, HideInInspector]
         private string[] _directoryLabelGuids = Array.Empty<string>();
 
         internal BuildTarget BuildTarget => _buildTarget;
+        internal IReadOnlyList<LabelEntry> CustomEntries => _customEntries ?? Array.Empty<LabelEntry>();
 
         internal void RecordPacking(BuildTarget target, List<AddressableAssetEntry> shared, string directoryLabel = null)
         {
             _buildTarget = target;
-            _sharedEntries = shared.OrderBy(entry => entry.guid, StringComparer.Ordinal)
-                .Select(entry => new SharedEntry { Guid = entry.guid, Label = entry.labels.Single() }).ToArray();
+            _sharedEntries = RecordLabels(shared);
+            string prefix = Group.Name + HMGroupLabelIndex.PartSeparator + HMGroupLabelIndex.CUSTOM_PART_MARKER;
+            _customEntries = RecordLabels(Group.entries.Where(entry => entry.labels.Count == 1 &&
+                entry.labels.Single().StartsWith(prefix, StringComparison.Ordinal)));
             _directoryLabelGuids = directoryLabel == null ? Array.Empty<string>() : Group.entries
                 .Where(entry => entry.labels.Contains(directoryLabel))
                 .Select(entry => entry.guid).OrderBy(guid => guid, StringComparer.Ordinal).ToArray();
             SetDirty(true);
+        }
+
+        private static LabelEntry[] RecordLabels(IEnumerable<AddressableAssetEntry> entries)
+        {
+            return entries.OrderBy(entry => entry.guid, StringComparer.Ordinal)
+                .Select(entry => new LabelEntry { Guid = entry.guid, Label = entry.labels.Single() }).ToArray();
         }
 
         /// <summary>只根据母包整理时保存的成员识别目录 Label，避免后续勾选状态影响热更。</summary>
@@ -60,7 +73,7 @@ namespace HM.Editor
                 {
                     continue;
                 }
-                foreach (var record in schema._sharedEntries ?? Array.Empty<SharedEntry>())
+                foreach (var record in schema._sharedEntries ?? Array.Empty<LabelEntry>())
                 {
                     entries.Add(record.Guid, (group, record.Label));
                 }
