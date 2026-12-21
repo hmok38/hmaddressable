@@ -576,55 +576,61 @@ namespace HM
         }
 
         /// <summary>按原业务目录加载目录 Label 与所有分片 Label 的并集，包括已迁入热更组的资源。sourceTag 标识编辑器中的加载来源。</summary>
-        public static async UniTask<List<T>> LoadAssetsAsyncByGroup<T>(string groupPath, string sourceTag = null) where T : Object
+        public static UniTask<List<T>> LoadAssetsAsyncByGroup<T>(string groupPath, string sourceTag = null) where T : Object
+        {
+            return LoadGroupOrLabelAsync<T>(groupPath, sourceTag, requireGroup: true);
+        }
+
+        /// <summary>
+        /// 传入已登记的目录 Label 时，加载该目录及其全部分片中符合类型的资源。
+        /// 传入具体分片或其他 Label 时，只查询该 Label。sourceTag 标识编辑器中的加载来源。
+        /// </summary>
+        public static UniTask<List<T>> LoadAssetsAsyncByLabel<T>(string label, string sourceTag = null) where T : Object
+        {
+            return LoadGroupOrLabelAsync<T>(label, sourceTag, requireGroup: false);
+        }
+
+        /// <summary>按目录和按 Label 共用目录索引、编辑器直接加载和资源位置去重逻辑。</summary>
+        private static async UniTask<List<T>> LoadGroupOrLabelAsync<T>(string key, string sourceTag, bool requireGroup)
+            where T : Object
         {
 #if UNITY_EDITOR
             var source = LoadSource.Capture(sourceTag);
 #endif
-            string folder = NormalizePath(groupPath)?.TrimEnd('/');
+            // 目录路径允许不同的分隔符。Label 按原文查索引，避免与写法相近的手工 Label 混淆。
+            string folder = requireGroup ? NormalizePath(key)?.TrimEnd('/') : key;
             if (string.IsNullOrEmpty(folder))
             {
                 return new List<T>();
             }
+
             await EnsureGroupLabelsAsync();
             var keys = _groupLabels.GetGroupKeys(folder);
-            if (keys == null)
+            if (keys == null && requireGroup)
             {
                 return new List<T>();
             }
 #if UNITY_EDITOR
             if (HasEditorSettings != null && !HasEditorSettings())
             {
+                if (keys == null)
+                {
+                    return new List<T>();
+                }
                 var paths = GetEditorGroupFiles(folder).Where(path => AssetDatabase.LoadAssetAtPath<T>(path) != null).ToList();
                 return await source.StartChild(() => loadAssetsAsync<T>(paths));
             }
+#endif
+            if (keys == null)
+            {
+                // 具体分片的所属目录只用于释放。查询仍使用调用方传入的完整 Label。
+                keys = new List<string> { key };
+                folder = _groupLabels.GetOwner(key);
+            }
+#if UNITY_EDITOR
             return await source.StartChild(() => LoadLabelLocationsAsync<T>(keys, folder));
 #else
             return await LoadLabelLocationsAsync<T>(keys, folder);
-#endif
-        }
-
-        /// <summary>按原生 Label 的完整名称加载符合类型的资源。传入分片 Label 时只查询该分片。sourceTag 标识编辑器中的加载来源。</summary>
-        public static async UniTask<List<T>> LoadAssetsAsyncByLabel<T>(string label, string sourceTag = null) where T : Object
-        {
-#if UNITY_EDITOR
-            var source = LoadSource.Capture(sourceTag);
-#endif
-            if (string.IsNullOrEmpty(label))
-            {
-                return new List<T>();
-            }
-#if UNITY_EDITOR
-            if (HasEditorSettings != null && !HasEditorSettings())
-            {
-                return new List<T>();
-            }
-#endif
-            await EnsureGroupLabelsAsync();
-#if UNITY_EDITOR
-            return await source.StartChild(() => LoadLabelLocationsAsync<T>(new List<string> { label }, _groupLabels.GetOwner(label)));
-#else
-            return await LoadLabelLocationsAsync<T>(new List<string> { label }, _groupLabels.GetOwner(label));
 #endif
         }
 

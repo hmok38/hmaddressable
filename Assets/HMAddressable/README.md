@@ -57,7 +57,9 @@ by:黄敏
 
 每组命中的资源按文件名升序排列，同名时按完整路径排序，均使用 `StringComparer.Ordinal`。独立分片在每组内从 1 开始编号，依次生成 `组名-part-c1`、`组名-part-c2` 等 Label，与普通分片 `-part-1` 和共享分片 `-part-s1` 分开计数。增删或重命名命中资源后，重新整理母包可能改变编号。插件仍可读取旧版带 GUID 的独立 Label，新母包只生成数字编号。
 
-运行时调用 `HMAddressableManager.InitializeAsync()` 后，插件从原生 Catalog 的 Label 建立分片索引。传原目录给 `LoadAssetsAsyncByGroup<T>` 和 `ReleaseResGroup` 会处理目录 Label 和该目录已发布的全部分片，包括自定义独立分片。传完整 Label 给 `LoadAssetsAsyncByLabel<T>` 只加载该 Label。热更不重新匹配列表，新增资源使用目录 Label，迁入更新组的分片资源保留原 Label，更新组整组打包。Catalog 更新成功后插件重新建立索引。
+运行时调用 `HMAddressableManager.InitializeAsync()` 后，插件从原生 Catalog 的 Label 建立分片索引。传入已配置的原目录时，`LoadAssetsAsyncByLabel<T>("Assets/TestBundle/sprite")` 和 `LoadAssetsAsyncByGroup<T>("Assets/TestBundle/sprite")` 都查询目录 Label 及该目录已发布的全部普通、独立和共享分片，合并重复的资源位置。`ReleaseResGroup("Assets/TestBundle/sprite")` 按同一范围释放。
+
+传入具体分片或其他非目录 Label 时，只查询该 Label。例如，`LoadAssetsAsyncByLabel<T>("Assets-TestBundle-sprite-part-c1")` 只加载已发布的第一个自定义独立分片。热更不重新匹配列表，新增资源使用目录 Label，迁入更新组的分片资源保留原 Label，更新组整组打包。Catalog 更新成功后插件重新建立索引，以上两个目录查询都会包含新增和迁移的资源。
 
 资源移动或重命名后，如果条目的 Address 与移动前的完整资源路径相同，插件会在 Unity 导入回调中将它更新为新路径。移动整个目录也会同步其中资源的默认地址。其他自定义 Address 保持原样。下次母包整理会按新路径重新匹配规则和分片。请同步检查自定义分散打包列表和调用方使用的路径。
 
