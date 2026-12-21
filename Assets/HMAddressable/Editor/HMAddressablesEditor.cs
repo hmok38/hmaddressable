@@ -758,22 +758,16 @@ namespace HM.Editor
                 loadPaths.Add(HMAddressablesConfig.NormalizeAssetFolder(item.GroupName),
                     item.BeLocal || (!item.BeRemote && config.UnassignedAssetsBeLocal));
             }
-            var labelPaths = new HashSet<string>((config.LabelPackAssetsPaths ?? Array.Empty<string>())
+            var autoSizePaths = new HashSet<string>((config.LabelPackAssetsPaths ?? Array.Empty<string>())
                 .Select(HMAddressablesConfig.NormalizeAssetFolder), StringComparer.OrdinalIgnoreCase);
             var separatePaths = new HashSet<string>(config.SeparatelyPackAssetsPaths
                 .Select(HMAddressablesConfig.NormalizeAssetFolder), StringComparer.OrdinalIgnoreCase);
             foreach (var info in groupInfos)
             {
                 var path = info.Path;
-                info.BundleMode = BundledAssetGroupSchema.BundlePackingMode.PackTogether;
-                if (separatePaths.Contains(path))
-                {
-                    info.BundleMode = BundledAssetGroupSchema.BundlePackingMode.PackSeparately;
-                }
-                else if (labelPaths.Contains(path))
-                {
-                    info.BundleMode = BundledAssetGroupSchema.BundlePackingMode.PackTogetherByLabel;
-                }
+                // 两个开关都只匹配当前目录。下方查找父目录时只继承本地或远程设置。
+                info.PackSeparately = separatePaths.Contains(path);
+                info.AutoPackBySize = !info.PackSeparately && autoSizePaths.Contains(path);
                 info.BeLocalGroup = config.UnassignedAssetsBeLocal;
                 while (!string.IsNullOrEmpty(path))
                 {
@@ -819,7 +813,7 @@ namespace HM.Editor
             var matchedPaths = new List<string>();
             foreach (var info in groupInfos)
             {
-                if (info.BundleMode == BundledAssetGroupSchema.BundlePackingMode.PackSeparately)
+                if (info.PackSeparately)
                 {
                     continue;
                 }
@@ -859,11 +853,10 @@ namespace HM.Editor
                     string guid = AssetDatabase.AssetPathToGUID(matchedPaths[i]);
                     info.CustomPartLabels.Add(guid, prefix + (i + 1).ToString(CultureInfo.InvariantCulture));
                 }
-                if (info.BundleMode == BundledAssetGroupSchema.BundlePackingMode.PackTogether)
-                {
-                    info.MergeRemainingAssets = true;
-                    info.BundleMode = BundledAssetGroupSchema.BundlePackingMode.PackTogetherByLabel;
-                }
+                string remaining = info.AutoPackBySize ? "自动按大小打包" : "使用原目录 Label 合包";
+                int remainingCount = info.allAssetsInFolder.Count - matchedPaths.Count;
+                Debug.Log($"母包配置 {AssetDatabase.GetAssetPath(config)}，目录 {info.Path}。" +
+                    $"自定义分散打包命中 {matchedPaths.Count} 项，剩余 {remainingCount} 项{remaining}。", config);
             }
             foreach (string rule in unmatched)
             {
@@ -1155,7 +1148,7 @@ namespace HM.Editor
                     {
                         continue;
                     }
-                    // 普通目录因自定义规则切换为按 Label 打包时，未命中条目也要换标签。
+                    // 仅启用自定义分散时，未命中条目必须只保留目录标签，防止额外的标签组合拆出多个包。
                     // 移动条目前用原组识别自动标签，避免后续分片清掉业务标签。
                     if (pair.Value.MergeRemainingAssets && entry.labels.Count > 0)
                     {
@@ -1222,6 +1215,16 @@ namespace HM.Editor
 
         private static void SynchronizeHotUpdateLabels(AddressableAssetEntry entry, GroupInfo info, bool wasInMotherGroup)
         {
+            // 新母包可在一个分片组内同时使用目录 Label 和独立 Label。热更只核对母包记录，不重新分配。
+            if (wasInMotherGroup && info.Group.GetSchema<HMLabelPackingSchema>().UsedDirectoryLabel(entry.guid))
+            {
+                if (entry.labels.Count != 1 || !entry.labels.Contains(info.Path))
+                {
+                    throw new InvalidOperationException($"母包合包资源 {entry.AssetPath} 必须保留原目录 Label {info.Path}。");
+                }
+                return;
+            }
+
             // 原始 state 区分母包成员和后来预先登记的新增资源；累计更新组中的成员也按原 GUID 判断。
             var parts = entry.labels.Where(label => HMGroupLabelIndex.TryGetPartGroup(label, out var owner, out _) &&
                 owner == info.GroupName).ToArray();
@@ -1727,8 +1730,27 @@ namespace HM.Editor
     /// <summary>记录一个业务目录的直属文件、资源组和本次整理使用的打包设置。</summary>
     public class GroupInfo
     {
-        /// <summary>当前目录配置的母包打包模式。</summary>
-        internal BundledAssetGroupSchema.BundlePackingMode BundleMode;
+        /// <summary>当前目录的直属资源是否全部独立打包。</summary>
+        internal bool PackSeparately { get; set; }
+
+        /// <summary>仅由当前目录的“自动按大小打包”选项决定，不受自定义规则影响。</summary>
+        internal bool AutoPackBySize { get; set; }
+
+        /// <summary>自定义分散和自动按大小打包共用 Addressables 的按 Label 分包模式。</summary>
+        internal BundledAssetGroupSchema.BundlePackingMode BundleMode
+        {
+            get
+            {
+                if (PackSeparately)
+                {
+                    return BundledAssetGroupSchema.BundlePackingMode.PackSeparately;
+                }
+                return AutoPackBySize || CustomPartLabels.Count > 0
+                    ? BundledAssetGroupSchema.BundlePackingMode.PackTogetherByLabel
+                    : BundledAssetGroupSchema.BundlePackingMode.PackTogether;
+            }
+        }
+
         public string Path;
         public string GroupName;
         public System.IO.DirectoryInfo MyDirectoryInfo;
@@ -1745,7 +1767,7 @@ namespace HM.Editor
             new Dictionary<string, string>(StringComparer.Ordinal);
 
         /// <summary>仅因自定义规则启用分片时，其余资源仍合包，不按大小拆分。</summary>
-        internal bool MergeRemainingAssets { get; set; }
+        internal bool MergeRemainingAssets => !AutoPackBySize && CustomPartLabels.Count > 0;
     }
 
     public class JsonClass

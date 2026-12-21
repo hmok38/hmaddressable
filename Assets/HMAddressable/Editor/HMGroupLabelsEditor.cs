@@ -103,6 +103,10 @@ namespace HM.Editor
                                 $"资源 {pair.Key} 必须留在组 {info.GroupName} 并仅使用独立 Label {label}。");
                         }
                     }
+                    if (info.MergeRemainingAssets)
+                    {
+                        ValidateMergedEntries(settings, info, registered);
+                    }
                 }
             }
             var labels = new HashSet<string>(StringComparer.Ordinal);
@@ -198,6 +202,28 @@ namespace HM.Editor
                 if (labels.Contains(item.key))
                 {
                     throw new InvalidOperationException($"资源 {item.entry.AssetPath} 的 Address 或 GUID 与已发布的 Label 同名：{item.key}。请修改冲突的 Address 或 Label。");
+                }
+            }
+        }
+
+        /// <summary>按母包扫描到的直属文件检查合包结果，防止旧分片或回调附加的 Label 把剩余资源再次拆开。</summary>
+        private static void ValidateMergedEntries(AddressableAssetSettings settings, GroupInfo info,
+            HashSet<string> registered)
+        {
+            var packing = info.Group.GetSchema<HMLabelPackingSchema>();
+            foreach (string path in info.allAssetsInFolder)
+            {
+                string guid = AssetDatabase.AssetPathToGUID(path);
+                if (info.CustomPartLabels.ContainsKey(guid))
+                {
+                    continue;
+                }
+                var entry = settings.FindAssetEntry(guid);
+                if (entry == null || entry.parentGroup != info.Group || entry.labels.Count != 1 ||
+                    !entry.labels.Contains(info.Path) || !registered.Contains(info.Path) || !packing.UsedDirectoryLabel(guid))
+                {
+                    throw new InvalidOperationException(
+                        $"目录 {info.Path} 未勾选“自动按大小打包”。资源 {path} 必须留在组 {info.GroupName} 并仅使用原目录 Label {info.Path}。");
                 }
             }
         }

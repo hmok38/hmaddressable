@@ -99,13 +99,19 @@ namespace HM.Editor.HMAddressable.Editor
                     shared.Add(dependency);
                 }
                 var schema = info.Group.GetSchema<HMLabelPackingSchema>() ?? info.Group.AddSchema<HMLabelPackingSchema>();
-                if (shared.Count > 0)
+                if (shared.Count > 0 && info.AutoPackBySize)
                 {
                     sharedByGroup.Add((packing, shared, schema));
                 }
                 else
                 {
-                    schema.RecordPacking(EditorUserBuildSettings.activeBuildTarget, shared);
+                    // 没有启用自动按大小打包时，共享依赖无需再次分析大小。
+                    if (shared.Count > 0)
+                    {
+                        packing.AssignLabels(shared, dependencies, true);
+                    }
+                    schema.RecordPacking(EditorUserBuildSettings.activeBuildTarget, shared,
+                        info.MergeRemainingAssets ? info.Path : null);
                 }
             }
 

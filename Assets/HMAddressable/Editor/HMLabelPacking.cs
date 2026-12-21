@@ -20,40 +20,45 @@ namespace HM.Editor
         internal HMLabelPacking(GroupInfo info, int sizeK)
         {
             _info = info;
-            _limit = sizeK * 1024L;
-            _estimator = new HMAssetSizeEstimator(info.Group.GetSchema<BundledAssetGroupSchema>().Compression);
+            if (info.AutoPackBySize)
+            {
+                _limit = sizeK * 1024L;
+                _estimator = new HMAssetSizeEstimator(info.Group.GetSchema<BundledAssetGroupSchema>().Compression);
+            }
         }
 
-        /// <summary>独立条目不占普通分片的大小额度。共享依赖始终按大小另行分片。</summary>
+        /// <summary>先分配自定义独立 Label。只有勾选自动按大小打包的目录才对剩余资源和共享依赖估算大小。</summary>
         internal void AssignLabels(IEnumerable<AddressableAssetEntry> entries,
             Dictionary<string, List<string>> dependencies, bool shared)
         {
             string prefix = _info.GroupName + HMGroupLabelIndex.PartSeparator;
-            if (!shared && _info.CustomPartLabels.Count > 0)
+            if (shared)
             {
-                // 先写入自定义编号。普通合包目录的其余条目仍共用普通第一片。
+                prefix += "s";
+            }
+            else if (_info.CustomPartLabels.Count > 0)
+            {
                 foreach (var entry in entries)
                 {
                     if (_info.CustomPartLabels.TryGetValue(entry.guid, out string customLabel))
                     {
                         SetOnlyLabel(entry, customLabel);
                     }
-                    else if (_info.MergeRemainingAssets)
-                    {
-                        SetOnlyLabel(entry, prefix + "1");
-                    }
-                }
-                if (_info.MergeRemainingAssets)
-                {
-                    return;
                 }
                 entries = entries.Where(entry => !_info.CustomPartLabels.ContainsKey(entry.guid));
             }
 
-            if (shared)
+            // 关闭自动按大小打包后，直属资源恢复原目录 Label，跨包共享依赖仍单独合包。
+            if (!_info.AutoPackBySize)
             {
-                prefix += "s";
+                string mergedLabel = shared ? prefix + "1" : _info.Path;
+                foreach (var entry in entries)
+                {
+                    SetOnlyLabel(entry, mergedLabel);
+                }
+                return;
             }
+
             long used = 0;
             int sequence = 1;
             bool hasEntry = false;

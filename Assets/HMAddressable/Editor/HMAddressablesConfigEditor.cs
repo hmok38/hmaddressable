@@ -50,7 +50,7 @@ namespace HM
                 Rect localToggleRect = new Rect(localLabelRect.xMax, rect.y, toggleWidth, rect.height);
                 Rect remoteLabelRect = new Rect(localToggleRect.xMax, rect.y, toggleLabelWidth, rect.height);
                 Rect remoteToggleRect = new Rect(remoteLabelRect.xMax, rect.y, toggleWidth, rect.height);
-                Rect packRect = new Rect(remoteToggleRect.xMax + 5, rect.y, PackOptionsWidth, rect.height);
+                Rect packRect = new Rect(remoteToggleRect.xMax + 5, rect.y, PACK_OPTIONS_WIDTH, rect.height);
 
                 DrawFolderLink(groupValueRect, groupName.stringValue);
 
@@ -85,7 +85,7 @@ namespace HM
                 if (element == null) return;
                 const float btnWidth = 50;
                 var btnRect = new Rect(rect.xMax - btnWidth, rect.y, btnWidth, rect.height);
-                var packRect = new Rect(btnRect.x - PackOptionsWidth - 5, rect.y, PackOptionsWidth, rect.height);
+                var packRect = new Rect(btnRect.x - PACK_OPTIONS_WIDTH - 5, rect.y, PACK_OPTIONS_WIDTH, rect.height);
                 var propRect = new Rect(rect.x, rect.y, Mathf.Max(0, packRect.x - rect.x - 5), rect.height);
                 string localPath = element.stringValue;
                 DrawFolderLink(propRect, localPath);
@@ -109,7 +109,7 @@ namespace HM
                 SerializedProperty element = _remotePathsList.serializedProperty.GetArrayElementAtIndex(index);
                 const float btnWidth = 50;
                 var btnRect = new Rect(rect.xMax - btnWidth, rect.y, btnWidth, rect.height);
-                var packRect = new Rect(btnRect.x - PackOptionsWidth - 5, rect.y, PackOptionsWidth, rect.height);
+                var packRect = new Rect(btnRect.x - PACK_OPTIONS_WIDTH - 5, rect.y, PACK_OPTIONS_WIDTH, rect.height);
                 var propRect = new Rect(rect.x, rect.y, Mathf.Max(0, packRect.x - rect.x - 5), rect.height);
                 string remotePath = element.stringValue;
                 DrawFolderLink(propRect, remotePath);
@@ -315,31 +315,34 @@ namespace HM
             newElement.FindPropertyRelative("BeRemote").boolValue = false;
         }
 
-        private const float PackOptionsWidth = 130;
+        private const float SEPARATE_OPTION_WIDTH = 56f;
+        private const float PACK_OPTIONS_WIDTH = SEPARATE_OPTION_WIDTH + 120f;
         private static readonly GUIContent SeparateOption = new GUIContent("分散", "每个直属资源单独打包。");
-        private static readonly GUIContent LabelOption = new GUIContent("按 Label",
-            "按资源及随包依赖的估算大小分片。同组跨片使用的隐式依赖分配共享 Label。");
+        private static readonly GUIContent AutoSizeOption = new GUIContent("自动按大小打包",
+            "勾选后，剩余直属资源按资源及随包依赖的预估大小分包。未勾选时，剩余直属资源共用原目录 Label。");
 
         private void DrawPackOptions(Rect rect, string path)
         {
             var separate = serializedObject.FindProperty(nameof(HMAddressablesConfig.SeparatelyPackAssetsPaths));
-            var labels = serializedObject.FindProperty(nameof(HMAddressablesConfig.LabelPackAssetsPaths));
+            var autoSizePaths = serializedObject.FindProperty(nameof(HMAddressablesConfig.LabelPackAssetsPaths));
             bool oldSeparate = FindPackFolder(separate, path) >= 0;
-            bool oldLabel = FindPackFolder(labels, path) >= 0;
-            bool useSeparate = GUI.Toggle(new Rect(rect.x, rect.y, 56, rect.height), oldSeparate, SeparateOption);
-            bool useLabel = GUI.Toggle(new Rect(rect.x + 56, rect.y, rect.width - 56, rect.height), oldLabel, LabelOption);
+            bool oldAutoSize = FindPackFolder(autoSizePaths, path) >= 0;
+            bool useSeparate = GUI.Toggle(new Rect(rect.x, rect.y, SEPARATE_OPTION_WIDTH, rect.height),
+                oldSeparate, SeparateOption);
+            rect.xMin += SEPARATE_OPTION_WIDTH;
+            bool useAutoSize = GUI.Toggle(rect, oldAutoSize, AutoSizeOption);
             if (useSeparate != oldSeparate)
             {
                 SetPackFolder(separate, path, useSeparate);
                 if (useSeparate)
                 {
-                    SetPackFolder(labels, path, false);
+                    SetPackFolder(autoSizePaths, path, false);
                 }
             }
-            else if (useLabel != oldLabel)
+            else if (useAutoSize != oldAutoSize)
             {
-                SetPackFolder(labels, path, useLabel);
-                if (useLabel)
+                SetPackFolder(autoSizePaths, path, useAutoSize);
+                if (useAutoSize)
                 {
                     SetPackFolder(separate, path, false);
                 }
@@ -593,8 +596,8 @@ namespace HM
                             "母包打包优先级（从高到低）\n" +
                             "1. 勾选“分散”的目录中，每个直属资源单独打包，跳过后续规则。\n" +
                             "2. 其他目录按“自定义分散打包”列表匹配，每个命中的资源单独打包。\n" +
-                            "3. 勾选“按 Label”时，剩余资源按大小分片。\n" +
-                            "4. 未勾选“按 Label”时，剩余资源按目录合并打包。",
+                            "3. 勾选“自动按大小打包”时，剩余资源按预估大小分包。\n" +
+                            "4. 未勾选“自动按大小打包”时，剩余资源使用原目录 Label 合并打包。",
                             MessageType.Info);
                         DrawPackFolderList(prop, "要分散打包的资源目录");
                         continue;
@@ -617,13 +620,13 @@ namespace HM
 
                     if (prop.name == nameof(HMAddressablesConfig.LabelPackAssetsPaths))
                     {
-                        DrawPackFolderList(prop, "按 Label 打包的资源目录");
+                        DrawPackFolderList(prop, "自动按大小打包的资源目录");
                         continue;
                     }
 
                     if (prop.name == nameof(HMAddressablesConfig.LabelSizeK))
                     {
-                        EditorGUILayout.PropertyField(prop, new GUIContent("每 Label 资源大小（K）", prop.tooltip));
+                        EditorGUILayout.PropertyField(prop, new GUIContent("单包预估大小上限（K）", prop.tooltip));
                         continue;
                     }
 

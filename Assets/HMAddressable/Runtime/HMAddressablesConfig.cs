@@ -38,12 +38,12 @@ namespace HM
         [SerializeField, HideInInspector]
         private string[] _customPartGroupNames = Array.Empty<string>();
 
-        /// <summary>在母包整理时按文件名和大小分片的资源目录。</summary>
-        [Header("按 Label 打包的资源目录"), Tooltip("勾选的目录由工具管理全部 Label，与分散打包互斥。")]
+        /// <summary>启用自动按大小打包的目录。保留原字段名以兼容已有平台配置。</summary>
+        [Header("自动按大小打包的资源目录"), Tooltip("仅勾选的目录按预估大小拆分剩余资源。与分散打包互斥。")]
         public string[] LabelPackAssetsPaths = Array.Empty<string>();
 
         /// <summary>按大小划分的普通分片和共享分片的估算上限，1 K 为 1024 字节。</summary>
-        [Min(1), Tooltip("按大小分片和组内共享分片的估算上限，1 K = 1024 字节。计入资源及随包依赖，自定义独立资源不占用额度。")]
+        [Min(1), Tooltip("仅用于自动按大小打包的普通分片和共享分片，1 K = 1024 字节。计入资源及随包依赖，自定义独立资源不占用额度。")]
         public int LabelSizeK = 1024;
 
         [Header("正式资源服务器分发地址")] public string RemoteLoadPath = "http://[PrivateIpAddress]/[BuildTarget]";
@@ -424,7 +424,7 @@ namespace HM
                 }
                 if (LabelSizeK <= 0)
                 {
-                    throw new InvalidOperationException("每 Label 资源大小（K）必须为正整数。");
+                    throw new InvalidOperationException("单包预估大小上限（K）必须为正整数。");
                 }
                 var labelFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var path in LabelPackAssetsPaths ?? Array.Empty<string>())
@@ -432,11 +432,11 @@ namespace HM
                     var folder = NormalizeAssetFolder(path);
                     if (separately.Contains(folder))
                     {
-                        throw new InvalidOperationException("同一目录不能同时分散打包和按 Label 打包：" + folder);
+                        throw new InvalidOperationException("同一目录不能同时勾选“分散”和“自动按大小打包”：" + folder);
                     }
                     if (!expected.Contains(folder) || !labelFolders.Add(folder))
                     {
-                        throw new InvalidOperationException("按 Label 打包目录未纳入资源目录或重复配置：" + folder);
+                        throw new InvalidOperationException("自动按大小打包的目录未纳入资源目录或重复配置：" + folder);
                     }
                 }
                 if (expected.Count == 0) throw new InvalidOperationException("配置目录中没有资源，不能打包。");
