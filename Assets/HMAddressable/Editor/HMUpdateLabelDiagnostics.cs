@@ -32,7 +32,9 @@ namespace HM.Editor
             {
                 if (owners.Count() != 1)
                 {
-                    Debug.LogWarning($"[HMAA 热更 Label] 多个母包分片组共用 GUID {owners.Key}，无法确定资源归属，跳过该组的风险提示。");
+                    Debug.LogWarning($"[HMAA 热更 Label] 发现多个资源组使用了同一个 GUID。\n" +
+                        $"涉及的资源组为 {string.Join("、", owners.Select(group => group.Name))}，GUID 为 {owners.Key}。\n" +
+                        "无法判断资源原来属于哪个组，已跳过这些组的 Label 风险检查。请对照母包的分组文件核对 GUID。");
                     continue;
                 }
                 var owner = owners.First();
@@ -93,34 +95,46 @@ namespace HM.Editor
                 var entry = _settings.FindAssetEntry(pair.Key);
                 var original = pair.Value;
                 string folder = Path.GetDirectoryName(path)?.Replace('\\', '/');
-                string reason;
                 if (original.folder == null)
                 {
-                    reason = $"母包组已不在当前目录配置中，文件现位于 {folder}。恢复原目录时请核对资源归属。";
+                    Report(pair.Key, path, entry, "发现母包中的资源目录已不在当前打包配置中。",
+                        $"文件现在位于 {folder}。热更时无法从当前配置确认它原来所属的目录。\n" +
+                        "请对照母包的目录列表，检查当前平台的打包配置是否遗漏了该目录。");
                 }
                 else if (folder != original.folder)
                 {
-                    reason = $"文件已从母包目录 {original.folder} 移至 {folder}。迁回原目录时可能缺少原 Label。";
+                    Report(pair.Key, path, entry, "发现资源已移出母包中的原目录。",
+                        $"母包目录为 {original.folder}，当前目录为 {folder}。\n" +
+                        "如果以后把文件移回原目录，保留其他目录的 Label 可能导致热更失败。移回时请同时核对 Label。");
                 }
                 else if (entry == null)
                 {
-                    reason = "磁盘文件仍在，Addressables 条目已丢失。热更无法核对原归属。";
+                    Report(pair.Key, path, entry, "发现母包资源在 Addressables 中的条目丢失了。",
+                        "文件仍在原目录，但热更时查不到它的分组和 Label。\n" +
+                        "请在 Addressables Groups 中对照母包或上次热更保存的分组，检查该条目是否被删除。");
                 }
                 else if (entry.labels.Count != 1 || !entry.labels.Contains(original.label))
                 {
-                    reason = original.label == original.folder
-                        ? "合包成员应只使用原目录 Label。若资源曾跨目录迁回，请检查是否还带有其他目录的 Label。原热更校验可能中止。"
-                        : "自定义分片的独立 Label 已改变或附加了其他 Label，按原 Label 加载可能取错或漏掉资源。";
+                    bool directory = original.label == original.folder;
+                    string kind = directory ? "目录 Label" : "独立 Label";
+                    string problem = entry.labels.Count switch
+                    {
+                        0 => $"发现资源缺少母包分配的{kind}。",
+                        1 => $"发现资源的{kind} 与母包不一致。",
+                        _ => "发现资源设置了多个 Label，母包中只有一个。"
+                    };
+                    string impact = directory
+                        ? "热更可能会在校验目录 Label 时中止。如果文件曾移回原目录，请检查是否还保留着其他目录的 Label。"
+                        : "热更后，使用母包中的独立 Label 可能找不到这个资源。";
+                    Report(pair.Key, path, entry, problem,
+                        $"{impact}\n请在 Addressables Groups 中确认该资源只使用母包分配的{kind}。");
                 }
                 else if (!registered.Contains(original.label))
                 {
-                    reason = "原 Label 已从 Addressables 全局标签表移除，可能无法通过 Catalog 加载该资源。";
+                    Report(pair.Key, path, entry, "发现母包使用的 Label 已从全局标签列表中删除。",
+                        "资源上仍有这个 Label，但热更后可能无法通过它加载资源。\n" +
+                        "请在 Addressables 的 Labels 列表中检查该 Label 是否已注册。");
                 }
-                else
-                {
-                    continue;
-                }
-                Report(pair.Key, path, entry, reason);
             }
         }
 
@@ -143,28 +157,47 @@ namespace HM.Editor
                     {
                         if (_customOwners.TryGetValue(label, out string owner) && owner != entry.guid)
                         {
-                            string path = AssetDatabase.GUIDToAssetPath(owner);
-                            Report(entry.guid, entry.AssetPath, entry,
-                                $"占用了独立 Label [{label}]，母包持有者为 {(string.IsNullOrEmpty(path) ? "当前路径不可用" : path)}" +
-                                $"（GUID {owner}）。按此 Label 加载可能返回错误或多余的资源。");
+                            ReportConflict(entry, label, owner);
                         }
                     }
                 }
             }
         }
 
-        private void Report(string guid, string path, AddressableAssetEntry entry, string reason)
+        /// <summary>只有两个资源各自使用了对方的唯一独立 Label，才提示编号互换。</summary>
+        private void ReportConflict(AddressableAssetEntry entry, string label, string owner)
+        {
+            string ownerPath = AssetDatabase.GUIDToAssetPath(owner);
+            string other = string.IsNullOrEmpty(ownerPath) ? "另一个资源" : $"“{Path.GetFileName(ownerPath)}”";
+            var otherEntry = _settings.FindAssetEntry(owner);
+            bool swapped = entry.labels.Count == 1 && otherEntry != null && otherEntry.labels.Count == 1 &&
+                _members.TryGetValue(entry.guid, out var member) && member.label != null &&
+                _customOwners.TryGetValue(member.label, out string originalOwner) && originalOwner == entry.guid &&
+                otherEntry.labels.Contains(member.label);
+            string problem = swapped ? "发现两个资源的独立 Label 被调换了。" : "发现资源占用了其他资源的独立 Label。";
+            string current = $"“{Path.GetFileName(entry.AssetPath)}”";
+            string detail = swapped
+                ? $"按母包中的 Label 加载{current}时，可能会加载到{other}。"
+                : $"母包将 {label} 分配给了{other}。现在用这个 Label 加载时，可能会加载到{current}。";
+            detail += "\n请在 Addressables Groups 中核对这两个资源，确认它们各自的 Label 与母包一致。";
+            Report(entry.guid, entry.AssetPath, entry, problem, detail,
+                $"\n关联资源路径  {(string.IsNullOrEmpty(ownerPath) ? "未找到" : ownerPath)}\n关联资源 GUID  {owner}");
+        }
+
+        private void Report(string guid, string path, AddressableAssetEntry entry, string problem, string detail,
+            string related = "")
         {
             if (!_reported.Add(guid))
             {
                 return;
             }
-            string original = _members.TryGetValue(guid, out var member)
-                ? $"母包组 {member.group}，母包要求唯一 Label [{member.label ?? "原目录已退出配置"}]。\n"
-                : string.Empty;
-            string actual = entry == null || entry.labels.Count == 0 ? "无" : string.Join(", ", entry.labels);
-            Debug.LogError($"[HMAA 热更 Label 风险] {path}（GUID {guid}）\n{original}" +
-                $"当前组 {entry?.parentGroup?.Name ?? "无条目"}，当前 Label [{actual}]。\n{reason}", entry?.parentGroup);
+            bool known = _members.TryGetValue(guid, out var member);
+            string original = known ? $"母包 Label  {member.label ?? "原目录不在当前配置中，无法确定"}\n" : string.Empty;
+            string actual = entry == null ? "找不到资源条目" : entry.labels.Count == 0 ? "未设置" : string.Join("、", entry.labels);
+            string originalGroup = known ? $"母包资源组  {member.group}\n" : string.Empty;
+            Debug.LogError($"[HMAA 热更 Label 风险] {problem}\n资源路径  {path}\n" +
+                $"{original}当前 Label  {actual}\n\n{detail}\n\n" +
+                $"{originalGroup}当前资源组  {entry?.parentGroup?.Name ?? "未找到"}\n资源 GUID  {guid}{related}", entry?.parentGroup);
         }
 
         /// <summary>旧母包仅在包名完整保留原组名和独立编号时读取。纯哈希包名无法推断，不套用当前配置。</summary>
