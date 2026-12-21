@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HM.Editor;
 using UnityEditor;
 using UnityEditor.AddressableAssets.Settings.GroupSchemas;
 using UnityEditor.Presets;
@@ -13,15 +14,14 @@ namespace HM
     {
         private const string PresetAssetDirectory = "Assets/HMAddressables";
 
-        private static readonly HashSet<string> ReadonlyFields = new HashSet<string>
-        {
-            nameof(HMAddressablesConfig.SeparatelyPackAssetsPaths),
-            nameof(HMAddressablesConfig.LabelPackAssetsPaths),
-        };
+        private static readonly GUIContent PingFolderButton = new GUIContent("定位", "在 Project 窗口中定位此目录。");
+        private static readonly GUIContent PingRuleButton = new GUIContent("定位",
+            "在 Project 窗口中定位资源。通配符匹配多个文件时，直接定位按路径排序的第一个文件。");
 
         private ReorderableList _unassignedList;
         private ReorderableList _aaAssetsList;
         private ReorderableList _customSeparateList;
+        private ReorderableList _encryptPathsList;
         private ReorderableList _localPathsList;
         private ReorderableList _remotePathsList;
         private bool _showUnassignedList;
@@ -52,9 +52,7 @@ namespace HM
                 Rect remoteToggleRect = new Rect(remoteLabelRect.xMax, rect.y, toggleWidth, rect.height);
                 Rect packRect = new Rect(remoteToggleRect.xMax + 5, rect.y, PackOptionsWidth, rect.height);
 
-                GUI.enabled = false;
-                EditorGUI.TextField(groupValueRect, groupName.stringValue);
-                GUI.enabled = true;
+                DrawFolderLink(groupValueRect, groupName.stringValue);
 
                 EditorGUI.LabelField(localLabelRect, "本地:");
                 EditorGUI.BeginChangeCheck();
@@ -74,6 +72,7 @@ namespace HM
 
             _aaAssetsList = CreateEditablePathList(nameof(HMAddressablesConfig.AAAssetsPath));
             _customSeparateList = CreateEditablePathList(nameof(HMAddressablesConfig.CustomSeparatePackAssetsPaths));
+            _encryptPathsList = CreateEditablePathList(nameof(HMAddressablesConfig.EncryptAssetsGroup));
 
             _localPathsList = new ReorderableList(serializedObject,
                 serializedObject.FindProperty("LocalAseetsPaths"), true, true, false, false);
@@ -88,11 +87,8 @@ namespace HM
                 var btnRect = new Rect(rect.xMax - btnWidth, rect.y, btnWidth, rect.height);
                 var packRect = new Rect(btnRect.x - PackOptionsWidth - 5, rect.y, PackOptionsWidth, rect.height);
                 var propRect = new Rect(rect.x, rect.y, Mathf.Max(0, packRect.x - rect.x - 5), rect.height);
-                using (new EditorGUI.DisabledScope(true))
-                {
-                    EditorGUI.PropertyField(propRect, element, GUIContent.none);
-                }
                 string localPath = element.stringValue;
+                DrawFolderLink(propRect, localPath);
                 DrawPackOptions(packRect, localPath);
 
                 if (GUI.Button(btnRect, "移除"))
@@ -115,11 +111,8 @@ namespace HM
                 var btnRect = new Rect(rect.xMax - btnWidth, rect.y, btnWidth, rect.height);
                 var packRect = new Rect(btnRect.x - PackOptionsWidth - 5, rect.y, PackOptionsWidth, rect.height);
                 var propRect = new Rect(rect.x, rect.y, Mathf.Max(0, packRect.x - rect.x - 5), rect.height);
-                using (new EditorGUI.DisabledScope(true))
-                {
-                    EditorGUI.PropertyField(propRect, element, GUIContent.none);
-                }
                 string remotePath = element.stringValue;
+                DrawFolderLink(propRect, remotePath);
                 DrawPackOptions(packRect, remotePath);
 
                 if (GUI.Button(btnRect, "移除"))
@@ -135,14 +128,148 @@ namespace HM
         {
             var paths = serializedObject.FindProperty(propertyName);
             var list = new ReorderableList(serializedObject, paths, true, false, true, true);
-            var label = new GUIContent(string.Empty, paths.tooltip);
+            bool isRule = propertyName == nameof(HMAddressablesConfig.CustomSeparatePackAssetsPaths);
+            var label = new GUIContent(string.Empty, isRule ? paths.tooltip : "填写资源目录路径，例如 Assets/Bundles。");
             list.drawElementCallback = (rect, index, isActive, isFocused) =>
             {
+                // 将定位按钮放在输入框外，保留单击编辑和拖选文本的行为。
+                const float BUTTON_WIDTH = 40f;
+                var element = paths.GetArrayElementAtIndex(index);
                 rect.height = EditorGUIUtility.singleLineHeight;
-                EditorGUI.PropertyField(rect, paths.GetArrayElementAtIndex(index), label);
+                var button = new Rect(rect.xMax - BUTTON_WIDTH, rect.y, BUTTON_WIDTH, rect.height);
+                rect.width = Mathf.Max(0f, rect.width - BUTTON_WIDTH - 4f);
+                EditorGUI.PropertyField(rect, element, label);
+                string path = element.stringValue;
+                using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(path)))
+                {
+                    if (!GUI.Button(button, isRule ? PingRuleButton : PingFolderButton, EditorStyles.miniButton))
+                    {
+                        return;
+                    }
+                }
+                if (isRule)
+                {
+                    PingCustomRule(path.Trim());
+                }
+                else
+                {
+                    PingAsset(GetFolderPath(path));
+                }
             };
             list.elementHeight = EditorGUIUtility.singleLineHeight;
             return list;
+        }
+
+        /// <summary>只读展示已勾选的目录。点击路径可定位，打包方式仍由上方的勾选项控制。</summary>
+        private void DrawPackFolderList(SerializedProperty folders, string label)
+        {
+            var title = new GUIContent($"{label}（{folders.arraySize}）",
+                "点击路径可定位目录。请在未分配、本地或远程目录列表中勾选打包方式。");
+            folders.isExpanded = EditorGUILayout.Foldout(folders.isExpanded, title, true);
+            if (!folders.isExpanded)
+            {
+                return;
+            }
+
+            using (new EditorGUI.IndentLevelScope())
+            {
+                for (int i = 0; i < folders.arraySize; i++)
+                {
+                    var rect = EditorGUI.IndentedRect(EditorGUILayout.GetControlRect());
+                    DrawFolderLink(rect, folders.GetArrayElementAtIndex(i).stringValue);
+                }
+            }
+        }
+
+        private void DrawEncryptFolderList(SerializedProperty folders)
+        {
+            EditorGUILayout.Space(40);
+            EditorGUILayout.LabelField("=============加密================", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("下方加密方式仅作用于列表中各目录的直属资源，不包含子目录。", EditorStyles.wordWrappedLabel);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                var title = new GUIContent("需要加密的文件夹（资源组）", "编辑和定位需要加密的资源目录。");
+                folders.isExpanded = EditorGUILayout.Foldout(folders.isExpanded, title, true);
+                var countLabel = new GUIContent(string.Empty, "修改加密目录的数量。");
+                int count = EditorGUILayout.DelayedIntField(countLabel, folders.arraySize, GUILayout.Width(50));
+                if (count >= 0 && count != folders.arraySize)
+                {
+                    folders.arraySize = count;
+                }
+            }
+            if (folders.isExpanded)
+            {
+                _encryptPathsList.DoLayoutList();
+            }
+        }
+
+        private void DrawFolderLink(Rect rect, string path)
+        {
+            // 用 Unity 的禁用颜色显示只读路径，定位按钮单独响应点击。
+            bool hasPath = !string.IsNullOrWhiteSpace(path);
+            using (new EditorGUI.DisabledScope(true))
+            {
+                GUI.Label(rect, hasPath ? path : "目录路径为空", EditorStyles.textField);
+            }
+            if (!hasPath)
+            {
+                return;
+            }
+
+            var content = new GUIContent(string.Empty, $"目录路径只读。点击可在 Project 窗口中定位。\n{path}");
+            EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
+            if (GUI.Button(rect, content, GUIStyle.none))
+            {
+                PingAsset(GetFolderPath(path));
+            }
+        }
+
+        private static void PingAsset(string path)
+        {
+            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            if (asset == null)
+            {
+                Debug.LogWarning($"无法在当前工程中定位资源或目录：{path}");
+                return;
+            }
+            EditorGUIUtility.PingObject(asset);
+        }
+
+        /// <summary>点击时查找匹配的资源，直接定位按路径排序的第一个文件。</summary>
+        private void PingCustomRule(string value)
+        {
+            string rule = HMAddressableManager.NormalizePath(value);
+            int star = rule.IndexOf('*');
+            if (star < 0)
+            {
+                PingAsset(rule);
+                return;
+            }
+
+            // 目录名也可能包含星号。从第一个星号之前的固定目录开始查找，复用母包的路径匹配规则。
+            int separator = rule.LastIndexOf('/', star);
+            string folder = separator < 0 ? string.Empty : GetFolderPath(rule.Substring(0, separator));
+            string firstMatch = null;
+            if (rule.StartsWith("Assets/", System.StringComparison.OrdinalIgnoreCase) &&
+                AssetDatabase.IsValidFolder(folder))
+            {
+                foreach (string guid in AssetDatabase.FindAssets(string.Empty, new[] { folder }))
+                {
+                    string path = AssetDatabase.GUIDToAssetPath(guid);
+                    if ((firstMatch == null || string.CompareOrdinal(path, firstMatch) < 0) &&
+                        path.MatchesAssetPathPattern(rule) && HMAddressablesEditor.IsPackableAssetPath(path))
+                    {
+                        firstMatch = path;
+                    }
+                }
+            }
+
+            if (firstMatch == null)
+            {
+                Debug.LogWarning($"自定义分散打包规则未匹配到可定位的资源：{rule}");
+                return;
+            }
+            PingAsset(firstMatch);
         }
 
         private bool IsAllSame(string propertyName, bool targetValue)
@@ -349,7 +476,7 @@ namespace HM
             }
         }
 
-        /// <summary>通过序列化属性显示并保存当前平台的配置。</summary>
+        /// <summary>通过序列化属性显示并保存当前平台的配置，支持从列表定位目录和资源。</summary>
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
@@ -469,6 +596,8 @@ namespace HM
                             "3. 勾选“按 Label”时，剩余资源按大小分片。\n" +
                             "4. 未勾选“按 Label”时，剩余资源按目录合并打包。",
                             MessageType.Info);
+                        DrawPackFolderList(prop, "要分散打包的资源目录");
+                        continue;
                     }
 
                     if (prop.name == nameof(HMAddressablesConfig.CustomSeparatePackAssetsPaths))
@@ -486,20 +615,25 @@ namespace HM
                         continue;
                     }
 
+                    if (prop.name == nameof(HMAddressablesConfig.LabelPackAssetsPaths))
+                    {
+                        DrawPackFolderList(prop, "按 Label 打包的资源目录");
+                        continue;
+                    }
+
                     if (prop.name == nameof(HMAddressablesConfig.LabelSizeK))
                     {
                         EditorGUILayout.PropertyField(prop, new GUIContent("每 Label 资源大小（K）", prop.tooltip));
                         continue;
                     }
 
-                    bool readOnly = ReadonlyFields.Contains(prop.name);
-                    if (readOnly)
-                        GUI.enabled = false;
+                    if (prop.name == nameof(HMAddressablesConfig.EncryptAssetsGroup))
+                    {
+                        DrawEncryptFolderList(prop);
+                        continue;
+                    }
 
                     EditorGUILayout.PropertyField(prop, true);
-
-                    if (readOnly)
-                        GUI.enabled = true;
                 } while (prop.NextVisible(false));
             }
 
