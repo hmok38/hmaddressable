@@ -11,6 +11,8 @@ namespace HM
     internal sealed class HMGroupLabelIndex
     {
         internal const string PartSeparator = "-part-";
+        internal const char CUSTOM_PART_MARKER = 'c';
+        internal const int LEGACY_CUSTOM_GUID_LENGTH = 32;
         private readonly Dictionary<string, List<string>> _keysByFolder =
             new Dictionary<string, List<string>>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _ownerByKey =
@@ -58,6 +60,7 @@ namespace HM
                     .Where(path => !string.IsNullOrEmpty(path))
                     .Select(path => HMAddressableManager.NormalizePath(path).TrimEnd('/').Replace('/', '-')),
                     StringComparer.Ordinal);
+                partGroups.UnionWith(config.CustomPartGroupNames);
             }
             var byGroupName = _keysByFolder.Keys.Where(folder => partGroups.Contains(folder.Replace('/', '-')))
                 .ToDictionary(folder => folder.Replace('/', '-'), folder => folder, StringComparer.Ordinal);
@@ -71,7 +74,7 @@ namespace HM
             {
                 foreach (var key in locator.Keys)
                 {
-                    if (key is string label && TryGetPartGroup(label, out var groupName) &&
+                    if (key is string label && TryGetPartGroup(label, out var groupName, out _) &&
                         byGroupName.TryGetValue(groupName, out var folder) && !_ownerByKey.ContainsKey(label))
                     {
                         _keysByFolder[folder].Add(label);
@@ -124,20 +127,35 @@ namespace HM
             return _ownerByKey.TryGetValue(label, out var folder) ? folder : null;
         }
 
-        /// <summary>从普通分片 -part-N 或组内共享分片 -part-sN 读取组名，N 为不带前导零的正整数。</summary>
-        internal static bool TryGetPartGroup(string key, out string groupName)
+        /// <summary>识别普通分片 -part-N、共享分片 -part-sN 和独立分片 -part-cN。独立分片返回编号或旧母包的 GUID。</summary>
+        internal static bool TryGetPartGroup(string key, out string groupName, out string customId)
         {
             groupName = null;
+            customId = null;
             int separator = key.LastIndexOf(PartSeparator, StringComparison.Ordinal);
             if (separator <= 0)
             {
                 return false;
             }
             int start = separator + PartSeparator.Length;
-            if (start < key.Length && key[start] == 's')
+            bool custom = start < key.Length && key[start] == CUSTOM_PART_MARKER;
+            if (custom || (start < key.Length && key[start] == 's'))
             {
                 start++;
             }
+            // 已发布的旧母包仍用 GUID。热更、目录加载和下次母包整理都需要识别原标签。
+            if (custom && key.Length - start == LEGACY_CUSTOM_GUID_LENGTH)
+            {
+                string guid = key.Substring(start);
+                if (!Guid.TryParseExact(guid, "N", out _))
+                {
+                    return false;
+                }
+                groupName = key.Substring(0, separator);
+                customId = guid;
+                return true;
+            }
+            // 三种编号都从 1 开始，不接受前导零。
             if (start >= key.Length || key[start] < '1' || key[start] > '9')
             {
                 return false;
@@ -149,11 +167,13 @@ namespace HM
                     return false;
                 }
             }
-            if (!int.TryParse(key.Substring(start), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            string sequence = key.Substring(start);
+            if (!int.TryParse(sequence, NumberStyles.None, CultureInfo.InvariantCulture, out _))
             {
                 return false;
             }
             groupName = key.Substring(0, separator);
+            customId = custom ? sequence : null;
             return true;
         }
     }

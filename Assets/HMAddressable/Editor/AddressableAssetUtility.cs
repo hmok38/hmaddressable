@@ -9,11 +9,55 @@ using UnityEditor.VersionControl;
 
 namespace HM.Editor
 {
-   internal static class AddressableAssetUtility
+    /// <summary>检查 Addressables 资源路径、打包规则和版本控制状态。</summary>
+    internal static class AddressableAssetUtility
     {
         private static string isEditorFolder = $"{Path.DirectorySeparatorChar}Editor";
         private static string insideEditorFolder = $"{Path.DirectorySeparatorChar}Editor{Path.DirectorySeparatorChar}";
         static HashSet<string> excludedExtensions = new HashSet<string>(new string[] { ".cs", ".js", ".boo", ".exe", ".dll", ".meta", ".preset", ".asmdef" });
+
+        /// <summary>完整匹配已统一使用正斜杠的路径。星号可匹配同一层内的零个或多个字符。</summary>
+        internal static bool MatchesAssetPathPattern(this string path, string pattern)
+        {
+            int pathIndex = 0;
+            int patternIndex = 0;
+            int star = -1;
+            int starEnd = 0;
+            while (pathIndex < path.Length)
+            {
+                // 星号先匹配空串。后续字符不匹配时，只延长当前层最后一个星号的匹配范围。
+                if (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+                {
+                    star = patternIndex++;
+                    starEnd = pathIndex;
+                }
+                else if (patternIndex < pattern.Length &&
+                         char.ToUpperInvariant(path[pathIndex]) == char.ToUpperInvariant(pattern[patternIndex]))
+                {
+                    if (path[pathIndex] == '/')
+                    {
+                        star = -1;
+                    }
+                    pathIndex++;
+                    patternIndex++;
+                }
+                else if (star >= 0 && path[pathIndex] != '/')
+                {
+                    pathIndex = ++starEnd;
+                    patternIndex = star + 1;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            while (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+            {
+                patternIndex++;
+            }
+            return patternIndex == pattern.Length;
+        }
+
         internal static bool IsVCAssetOpenForEdit(string path)
         {
             AssetList VCAssets = GetVCAssets(path);

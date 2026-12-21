@@ -17,6 +17,7 @@ using UnityEngine.AddressableAssets.ResourceLocators;
 
 namespace HM.Editor.HMAddressable.Editor
 {
+    /// <summary>分析构建写入布局，分配母包分片并确定重复依赖的归属。</summary>
     public class CalculateAddressHelper
     {
         /// <summary>
@@ -79,7 +80,8 @@ namespace HM.Editor.HMAddressable.Editor
             var sharedByGroup = new List<(HMLabelPacking packing, List<AddressableAssetEntry> shared, HMLabelPackingSchema schema)>();
             foreach (var info in splitGroups)
             {
-                var packing = new HMLabelPacking(info.Group, HMAddressablesEditor.ConfigHmAddressables.LabelSizeK);
+                // 所有直属资源都参与前面的依赖分析。独立资源只在分配普通分片时排除。
+                var packing = new HMLabelPacking(info, HMAddressablesEditor.ConfigHmAddressables.LabelSizeK);
                 packing.AssignLabels(info.Group.entries, dependencies, false);
 
                 // 同片共用依赖本来只写一份。只有最终分属不同 Bundle 才登记共享条目。

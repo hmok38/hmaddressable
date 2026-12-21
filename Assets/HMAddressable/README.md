@@ -47,9 +47,15 @@ by:黄敏
 6. 到工程目录下的ServerData目录获取刚刚打出的相应平台的资源,并将其放入资源服务器中
 7. 游戏启动后,根据逻辑调用 HMAddressableManager.UpdateAddressablesAllAssets() 接口进行热更即可更新资源
 
-母包可以在平台配置中选择“按 Label 打包”，目录按文件名和估算大小分片。启用后，该目录每个资源只保留工具生成的分片 Label。运行时调用 `HMAddressableManager.InitializeAsync()` 后，插件从原生 Catalog 的 Label 建立分片索引。传原目录给 `LoadAssetsAsyncByGroup<T>` 和 `ReleaseResGroup` 会处理目录 Label 和该目录已发布的全部分片。传完整 Label 给 `LoadAssetsAsyncByLabel<T>` 只加载该 Label。热更新增资源使用目录 Label，迁入更新组的分片资源保留原 Label，更新组整组打包。Catalog 更新成功后插件重新建立索引。
+在当前平台配置的“自定义分散打包”列表（`CustomSeparatePackAssetsPaths`）中，每行填写一个以 `Assets/` 开头的资源路径。例如，`Assets/TestBundle/sprite/通用灰按钮*.png` 会让每个匹配的文件在母包中各自生成一个 Bundle。工具按实际资源路径匹配，忽略大小写。每个 `*` 可匹配零个或多个字符，不能跨越目录分隔符。
 
-资源移动或重命名后，如果条目的 Address 与移动前的完整资源路径相同，插件会在 Unity 导入回调中将它更新为新路径；移动整个目录也会同步其中资源的默认地址。其他自定义 Address 保持原样。下次母包整理会为按 Label 打包的目录重新分片，其他目录继续同步目录标签。调用方使用的路径字符串仍需同步修改。
+母包整理时，勾选“分散”的目录优先按直属资源逐个打包。其他目录先为每个命中的资源分配独立 Label。勾选“按 Label”时，工具按文件名和估算大小给剩余资源分片，否则仍将它们合并打包。分片目录中每个资源只保留工具生成的一个 Label。普通合包目录因命中规则需要改为分片时，如果条目带有手工 Label，工具会停止整理并提示检查。
+
+每组命中的资源按文件名升序排列，同名时按完整路径排序，均使用 `StringComparer.Ordinal`。独立分片在每组内从 1 开始编号，依次生成 `组名-part-c1`、`组名-part-c2` 等 Label，与普通分片 `-part-1` 和共享分片 `-part-s1` 分开计数。增删或重命名命中资源后，重新整理母包可能改变编号。插件仍可读取旧版带 GUID 的独立 Label，新母包只生成数字编号。
+
+运行时调用 `HMAddressableManager.InitializeAsync()` 后，插件从原生 Catalog 的 Label 建立分片索引。传原目录给 `LoadAssetsAsyncByGroup<T>` 和 `ReleaseResGroup` 会处理目录 Label 和该目录已发布的全部分片，包括自定义独立分片。传完整 Label 给 `LoadAssetsAsyncByLabel<T>` 只加载该 Label。热更不重新匹配列表，新增资源使用目录 Label，迁入更新组的分片资源保留原 Label，更新组整组打包。Catalog 更新成功后插件重新建立索引。
+
+资源移动或重命名后，如果条目的 Address 与移动前的完整资源路径相同，插件会在 Unity 导入回调中将它更新为新路径。移动整个目录也会同步其中资源的默认地址。其他自定义 Address 保持原样。下次母包整理会按新路径重新匹配规则和分片。请同步检查自定义分散打包列表和调用方使用的路径。
 
 启用此修复之前已经发生的移动，以及 Unity 未报告移动事件的外部文件操作，无法可靠区分旧路径地址与自定义地址；这些历史条目需要在 Addressables Groups 中人工核对 Address，插件不会猜测并覆盖。
 

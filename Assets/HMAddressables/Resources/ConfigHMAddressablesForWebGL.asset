@@ -49,6 +49,10 @@ MonoBehaviour:
   - Assets/Bundles/ConfigMini
   - Assets/Samples/Test/Materials
   - Assets/Samples/Test/ParrentFolder
+  CustomSeparatePackAssetsPaths:
+  - "Assets/TestBundle/sprite/\u4FEE\u6539.png"
+  - "Assets/TestBundle/sprite/\u4E2D\u4E16\u7EAA*.png"
+  _customPartGroupNames: []
   LabelPackAssetsPaths:
   - Assets/TestBundle/sprite
   LabelSizeK: 1024

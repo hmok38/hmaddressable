@@ -7,6 +7,7 @@ using UnityEngine;
 
 namespace HM
 {
+    /// <summary>编辑当前平台的资源目录、打包方式和自定义分散规则。</summary>
     [CustomEditor(typeof(HMAddressablesConfig))]
     public class HMAddressablesConfigEditor : UnityEditor.Editor
     {
@@ -20,6 +21,7 @@ namespace HM
 
         private ReorderableList _unassignedList;
         private ReorderableList _aaAssetsList;
+        private ReorderableList _customSeparateList;
         private ReorderableList _localPathsList;
         private ReorderableList _remotePathsList;
         private bool _showUnassignedList;
@@ -70,16 +72,8 @@ namespace HM
             };
             _unassignedList.elementHeight = EditorGUIUtility.singleLineHeight * 2 + EditorGUIUtility.standardVerticalSpacing;
 
-            _aaAssetsList = new ReorderableList(serializedObject,
-                serializedObject.FindProperty("AAAssetsPath"), true, true, true, true);
-            _aaAssetsList.drawHeaderCallback = rect => { };
-            _aaAssetsList.drawElementCallback = (rect, index, isActive, isFocused) =>
-            {
-                SerializedProperty element = _aaAssetsList.serializedProperty.GetArrayElementAtIndex(index);
-                EditorGUI.PropertyField(new Rect(rect.x, rect.y, rect.width, EditorGUIUtility.singleLineHeight),
-                    element, GUIContent.none);
-            };
-            _aaAssetsList.elementHeight = EditorGUIUtility.singleLineHeight;
+            _aaAssetsList = CreateEditablePathList(nameof(HMAddressablesConfig.AAAssetsPath));
+            _customSeparateList = CreateEditablePathList(nameof(HMAddressablesConfig.CustomSeparatePackAssetsPaths));
 
             _localPathsList = new ReorderableList(serializedObject,
                 serializedObject.FindProperty("LocalAseetsPaths"), true, true, false, false);
@@ -137,6 +131,20 @@ namespace HM
             _remotePathsList.elementHeight = EditorGUIUtility.singleLineHeight;
         }
 
+        private ReorderableList CreateEditablePathList(string propertyName)
+        {
+            var paths = serializedObject.FindProperty(propertyName);
+            var list = new ReorderableList(serializedObject, paths, true, false, true, true);
+            var label = new GUIContent(string.Empty, paths.tooltip);
+            list.drawElementCallback = (rect, index, isActive, isFocused) =>
+            {
+                rect.height = EditorGUIUtility.singleLineHeight;
+                EditorGUI.PropertyField(rect, paths.GetArrayElementAtIndex(index), label);
+            };
+            list.elementHeight = EditorGUIUtility.singleLineHeight;
+            return list;
+        }
+
         private bool IsAllSame(string propertyName, bool targetValue)
         {
             SerializedProperty unassignedProp = serializedObject.FindProperty("UnassignedAssetsPath");
@@ -182,7 +190,8 @@ namespace HM
 
         private const float PackOptionsWidth = 130;
         private static readonly GUIContent SeparateOption = new GUIContent("分散", "每个直属资源单独打包。");
-        private static readonly GUIContent LabelOption = new GUIContent("按 Label", "母包按资源及随包依赖的大小分片。同组跨片使用的隐式依赖分配共享 Label。");
+        private static readonly GUIContent LabelOption = new GUIContent("按 Label",
+            "按资源及随包依赖的估算大小分片。同组跨片使用的隐式依赖分配共享 Label。");
 
         private void DrawPackOptions(Rect rect, string path)
         {
@@ -340,6 +349,7 @@ namespace HM
             }
         }
 
+        /// <summary>通过序列化属性显示并保存当前平台的配置。</summary>
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
@@ -447,6 +457,32 @@ namespace HM
                     {
                         DrawStringArrayWithReorderableList(_remotePathsList,
                             $"要远程下载的资源目录:{_remotePathsList.serializedProperty.arraySize}", prop);
+                        continue;
+                    }
+
+                    if (prop.name == nameof(HMAddressablesConfig.SeparatelyPackAssetsPaths))
+                    {
+                        EditorGUILayout.HelpBox(
+                            "母包打包优先级（从高到低）\n" +
+                            "1. 勾选“分散”的目录中，每个直属资源单独打包，跳过后续规则。\n" +
+                            "2. 其他目录按“自定义分散打包”列表匹配，每个命中的资源单独打包。\n" +
+                            "3. 勾选“按 Label”时，剩余资源按大小分片。\n" +
+                            "4. 未勾选“按 Label”时，剩余资源按目录合并打包。",
+                            MessageType.Info);
+                    }
+
+                    if (prop.name == nameof(HMAddressablesConfig.CustomSeparatePackAssetsPaths))
+                    {
+                        var title = new GUIContent($"自定义分散打包（{prop.arraySize}）", prop.tooltip);
+                        prop.isExpanded = EditorGUILayout.Foldout(prop.isExpanded, title, true);
+                        if (prop.isExpanded)
+                        {
+                            EditorGUILayout.HelpBox(
+                                "每行填写一个资源路径，例如 Assets/TestBundle/sprite/头像*.png。\n" +
+                                "* 可匹配零个或多个字符，不跨目录。每个匹配的资源单独打包。",
+                                MessageType.Info);
+                            _customSeparateList.DoLayoutList();
+                        }
                         continue;
                     }
 

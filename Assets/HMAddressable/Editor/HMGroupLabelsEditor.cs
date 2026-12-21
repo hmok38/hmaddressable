@@ -80,6 +80,31 @@ namespace HM.Editor
             var sharedEntries = HMLabelPackingSchema.GetSharedEntries(settings);
             // Unity 只导出全局标签表仍然登记的 Label。删除全局 Label 后，条目的 labels 可能暂时保留旧值。
             var registered = new HashSet<string>(settings.GetLabels(), StringComparer.Ordinal);
+            if (!updating)
+            {
+                // 分组后回调可能移动或删除条目。逐个检查本次命中的 GUID，不能只遍历仍在组里的条目。
+                foreach (var info in groupInfos.Where(item => item.CustomPartLabels.Count > 0))
+                {
+                    var schema = info.Group == null ? null : info.Group.GetSchema<BundledAssetGroupSchema>();
+                    if (schema == null || !schema.IncludeInBuild || !schema.IncludeLabelsInCatalog ||
+                        schema.BundleMode != BundledAssetGroupSchema.BundlePackingMode.PackTogetherByLabel ||
+                        !info.Group.HasSchema<HMLabelPackingSchema>())
+                    {
+                        throw new InvalidOperationException($"组 {info.GroupName} 未保留自定义分散打包所需的分片或 Label 导出设置。");
+                    }
+                    foreach (var pair in info.CustomPartLabels)
+                    {
+                        var entry = settings.FindAssetEntry(pair.Key);
+                        string label = pair.Value;
+                        if (entry == null || entry.parentGroup != info.Group || entry.labels.Count != 1 ||
+                            !entry.labels.Contains(label) || !registered.Contains(label))
+                        {
+                            throw new InvalidOperationException(
+                                $"资源 {pair.Key} 必须留在组 {info.GroupName} 并仅使用独立 Label {label}。");
+                        }
+                    }
+                }
+            }
             var labels = new HashSet<string>(StringComparer.Ordinal);
             var otherKeys = new List<(string key, AddressableAssetEntry entry)>();
             foreach (var group in settings.groups)
@@ -110,7 +135,7 @@ namespace HM.Editor
                     if (schema.IncludeAddressInCatalog && !string.IsNullOrEmpty(entry.address) &&
                         !(schema.IncludeLabelsInCatalog && registered.Contains(entry.address) && entry.labels.Contains(entry.address)))
                     {
-                        if (GetOwner(entry.address, folders, partOwners) != null)
+                        if (GetOwner(entry.address, folders, partOwners, out _) != null)
                         {
                             throw new InvalidOperationException($"资源 {entry.AssetPath} 的 Address 占用了目录或分片 Label：{entry.address}。请修改 Address。");
                         }
@@ -130,8 +155,8 @@ namespace HM.Editor
                             {
                                 continue;
                             }
-                            labels.Add(label);
-                            string owner = GetOwner(label, folders, partOwners);
+                            bool firstUse = labels.Add(label);
+                            string owner = GetOwner(label, folders, partOwners, out string customId);
                             if (owner == null)
                             {
                                 continue;
@@ -139,6 +164,18 @@ namespace HM.Editor
                             if (!member || owner != folder)
                             {
                                 throw new InvalidOperationException($"组 {group.Name} 中的资源 {entry.AssetPath} 使用了目录 {owner} 的 Label：{label}。请检查资源归属和 Label。");
+                            }
+                            // 旧标签还可以核对 GUID。新旧独立标签都只能属于一个资源，包括已迁入更新组的条目。
+                            if (customId != null && (!firstUse || entry.labels.Count != 1))
+                            {
+                                throw new InvalidOperationException(
+                                    $"资源 {entry.AssetPath} 的独立 Label {label} 不能与其他资源共用，也不能附加其他 Label。");
+                            }
+                            if (customId?.Length == HMGroupLabelIndex.LEGACY_CUSTOM_GUID_LENGTH &&
+                                customId != entry.guid)
+                            {
+                                throw new InvalidOperationException(
+                                    $"资源 {entry.AssetPath} 的旧版独立 Label {label} 与自身 GUID 不一致。");
                             }
                             hasMemberLabel = true;
                         }
@@ -165,13 +202,16 @@ namespace HM.Editor
             }
         }
 
-        private static string GetOwner(string key, HashSet<string> folders, Dictionary<string, string> partOwners)
+        private static string GetOwner(string key, HashSet<string> folders, Dictionary<string, string> partOwners,
+            out string customId)
         {
             if (folders.Contains(key))
             {
+                customId = null;
                 return key;
             }
-            return HMGroupLabelIndex.TryGetPartGroup(key, out var groupName) && partOwners.TryGetValue(groupName, out var folder)
+            return HMGroupLabelIndex.TryGetPartGroup(key, out var groupName, out customId) &&
+                partOwners.TryGetValue(groupName, out var folder)
                 ? folder : null;
         }
     }

@@ -9,29 +9,55 @@ using UnityEditor.AddressableAssets.Settings.GroupSchemas;
 
 namespace HM.Editor
 {
-    /// <summary>按目标平台的条目及随包依赖大小，顺序分配母包普通分片和组内共享分片。</summary>
+    /// <summary>为母包分配独立分片，再按目录设置处理剩余资源和组内共享依赖。</summary>
     internal sealed class HMLabelPacking
     {
         private readonly HMAssetSizeEstimator _estimator;
         private readonly Dictionary<string, long> _sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        private readonly AddressableAssetGroup _group;
+        private readonly GroupInfo _info;
         private readonly long _limit;
 
-        internal HMLabelPacking(AddressableAssetGroup group, int sizeK)
+        internal HMLabelPacking(GroupInfo info, int sizeK)
         {
-            _group = group;
+            _info = info;
             _limit = sizeK * 1024L;
-            _estimator = new HMAssetSizeEstimator(group.GetSchema<BundledAssetGroupSchema>().Compression);
+            _estimator = new HMAssetSizeEstimator(info.Group.GetSchema<BundledAssetGroupSchema>().Compression);
         }
 
+        /// <summary>独立条目不占普通分片的大小额度。共享依赖始终按大小另行分片。</summary>
         internal void AssignLabels(IEnumerable<AddressableAssetEntry> entries,
             Dictionary<string, List<string>> dependencies, bool shared)
         {
+            string prefix = _info.GroupName + HMGroupLabelIndex.PartSeparator;
+            if (!shared && _info.CustomPartLabels.Count > 0)
+            {
+                // 先写入自定义编号。普通合包目录的其余条目仍共用普通第一片。
+                foreach (var entry in entries)
+                {
+                    if (_info.CustomPartLabels.TryGetValue(entry.guid, out string customLabel))
+                    {
+                        SetOnlyLabel(entry, customLabel);
+                    }
+                    else if (_info.MergeRemainingAssets)
+                    {
+                        SetOnlyLabel(entry, prefix + "1");
+                    }
+                }
+                if (_info.MergeRemainingAssets)
+                {
+                    return;
+                }
+                entries = entries.Where(entry => !_info.CustomPartLabels.ContainsKey(entry.guid));
+            }
+
+            if (shared)
+            {
+                prefix += "s";
+            }
             long used = 0;
             int sequence = 1;
             bool hasEntry = false;
             var included = new HashSet<string>(StringComparer.Ordinal);
-            string prefix = _group.Name + HMGroupLabelIndex.PartSeparator + (shared ? "s" : string.Empty);
             foreach (var entry in entries.OrderBy(item => Path.GetFileName(item.AssetPath), StringComparer.Ordinal)
                          .ThenBy(item => item.AssetPath, StringComparer.Ordinal))
             {
@@ -62,15 +88,20 @@ namespace HM.Editor
                 {
                     included.UnionWith(paths);
                 }
-                string label = prefix + sequence.ToString(CultureInfo.InvariantCulture);
-                foreach (string previous in entry.labels.Where(value => value != label).ToArray())
-                {
-                    entry.SetLabel(previous, false);
-                }
-                entry.SetLabel(label, true, true);
+                SetOnlyLabel(entry, prefix + sequence.ToString(CultureInfo.InvariantCulture));
                 used += addedSize;
                 hasEntry = true;
             }
+        }
+
+        /// <summary>原生打包器按完整 Label 组合分包，重新整理后每个分片条目只保留本次生成的 Label。</summary>
+        private static void SetOnlyLabel(AddressableAssetEntry entry, string label)
+        {
+            foreach (string previous in entry.labels.Where(value => value != label).ToArray())
+            {
+                entry.SetLabel(previous, false);
+            }
+            entry.SetLabel(label, true, true);
         }
 
         private long GetSize(string path)

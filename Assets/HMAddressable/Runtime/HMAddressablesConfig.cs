@@ -11,6 +11,7 @@ using UnityEngine;
 
 namespace HM
 {
+    /// <summary>保存当前平台的目录、打包规则和运行时资源加载设置。</summary>
     [CreateAssetMenu(fileName = "ConfigHMAddressables", menuName = "HMAddressables/创建Config对象")]
     public class HMAddressablesConfig : ScriptableObject
     {
@@ -27,12 +28,22 @@ namespace HM
         [Header("要包含在APP中的资源目录")] public string[] LocalAseetsPaths = new string[] { "Assets/Bundles" };
         [Header("要远程下载的资源目录")] public string[] RemoteAseetsPaths = new string[] { };
         [Header("要分散打包的资源目录")] public string[] SeparatelyPackAssetsPaths = new string[] { };
+#if UNITY_EDITOR
+        /// <summary>母包整理时按资源路径匹配的独立打包规则。</summary>
+        [Tooltip("每行填写以 Assets/ 开头的资源路径。匹配时忽略大小写，* 不跨目录。每个匹配的资源单独打包。")]
+        public string[] CustomSeparatePackAssetsPaths = Array.Empty<string>();
+#endif
+
+        // 仅记录母包中因自定义规则转为分片的普通目录，供 Player 查找分片。下一次母包整理时替换。
+        [SerializeField, HideInInspector]
+        private string[] _customPartGroupNames = Array.Empty<string>();
+
         /// <summary>在母包整理时按文件名和大小分片的资源目录。</summary>
         [Header("按 Label 打包的资源目录"), Tooltip("勾选的目录由工具管理全部 Label，与分散打包互斥。")]
         public string[] LabelPackAssetsPaths = Array.Empty<string>();
 
-        /// <summary>每个母包分片的估算上限，1 K 为 1024 字节。</summary>
-        [Min(1), Tooltip("普通分片和组内共享分片的估算上限，1 K = 1024 字节。按当前平台和组压缩设置计入资源及其随包依赖。")]
+        /// <summary>按大小划分的普通分片和共享分片的估算上限，1 K 为 1024 字节。</summary>
+        [Min(1), Tooltip("按大小分片和组内共享分片的估算上限，1 K = 1024 字节。计入资源及随包依赖，自定义独立资源不占用额度。")]
         public int LabelSizeK = 1024;
 
         [Header("正式资源服务器分发地址")] public string RemoteLoadPath = "http://[PrivateIpAddress]/[BuildTarget]";
@@ -106,6 +117,8 @@ namespace HM
          Header("=============跳过更新================"), Space(40)]
 #endif
         public bool BeSkipUpdateCheck;
+
+        internal IEnumerable<string> CustomPartGroupNames => _customPartGroupNames ?? Array.Empty<string>();
 
         /// <summary>
         /// 获得默认的资源供应器类型
@@ -438,8 +451,8 @@ namespace HM
             }
         }
 
-        /// <summary>把已校验的目录写成 Assets 相对路径，使 Player 能按发布时的名称查找 Label。</summary>
-        internal void CanonicalizePlayerGroupPaths()
+        /// <summary>规范化目录并保存母包额外启用的分片组，保留用户勾选的按大小分片目录。</summary>
+        internal void CanonicalizePlayerGroupPaths(IEnumerable<string> customPartGroupNames)
         {
             bool changed = false;
             string Canonical(string path)
@@ -459,6 +472,12 @@ namespace HM
             foreach (var item in UnassignedAssetsPath)
             {
                 item.GroupName = Canonical(item.GroupName);
+            }
+            var published = customPartGroupNames.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            if (!CustomPartGroupNames.SequenceEqual(published))
+            {
+                _customPartGroupNames = published;
+                changed = true;
             }
             if (changed)
             {
